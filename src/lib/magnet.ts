@@ -51,8 +51,8 @@ export function nameFromMagnet(magnet: string): string | null {
 export function infoHashFromMagnet(magnet: string): string | null {
   try {
     const topics = new URL(magnet).searchParams.getAll("xt");
-    const topic = topics.find((value) => /^urn:btih:/i.test(value));
-    const match = topic?.match(/^urn:btih:([a-z0-9]+)$/i);
+    const topic = topics.find((value) => /^urn:(btih|btmh):/i.test(value));
+    const match = topic?.match(/^urn:btih:([a-z0-9]+)$/i) ?? topic?.match(/^urn:btmh:1220([a-f0-9]{64})$/i);
     return match?.[1]?.toLowerCase() ?? null;
   } catch {
     return null;

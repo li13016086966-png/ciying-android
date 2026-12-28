@@ -20,7 +20,9 @@ import org.libtorrent4j.TorrentInfo;
 import org.libtorrent4j.TorrentStatus;
 import org.libtorrent4j.swig.settings_pack;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -28,7 +30,9 @@ import java.io.RandomAccessFile;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,20 +42,55 @@ public class NativeTorrentPlugin extends Plugin {
     private static final String TAG = "CiyingNativeBT";
     private static final String DHT_BOOTSTRAP =
             "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.aelitis.com:6881";
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    private static final class StreamTarget {
+        final File file;
+        final long length;
+        final int fileIndex;
+        final int gen;
+        final String token;
+        final int pieceLength;
+        final long fileOffset;
+        final TorrentHandle handle;
+
+        StreamTarget(File file, long length, int fileIndex, int gen, String token, int pieceLength, long fileOffset, TorrentHandle handle) {
+            this.file = file;
+            this.length = length;
+            this.fileIndex = fileIndex;
+            this.gen = gen;
+            this.token = token;
+            this.pieceLength = pieceLength;
+            this.fileOffset = fileOffset;
+            this.handle = handle;
+        }
+    }
+
+    private final ExecutorService fetchExecutor = Executors.newCachedThreadPool();
+    private final ExecutorService httpExecutor = Executors.newFixedThreadPool(8);
     private final AtomicInteger generation = new AtomicInteger(0);
     private volatile SessionManager session;
     private volatile TorrentHandle currentHandle;
     private volatile TorrentInfo currentInfo;
     private volatile File currentSaveDir;
-    private volatile File currentTargetFile;
-    private volatile long currentTargetLength = 0;
-    private volatile int currentFileIndex = 0;
+    private volatile StreamTarget currentTarget;
     private volatile String currentPhase = "idle";
     private volatile String currentError = null;
     private volatile String currentStreamUrl = null;
     private volatile ServerSocket httpServer;
     private volatile int httpPort = 0;
+
+    @Override
+    public void load() {
+        super.load();
+        // 清理上次 App 被系统强杀残留的 bt_* 缓存目录
+        File cache = getContext().getCacheDir();
+        File[] children = cache != null ? cache.listFiles() : null;
+        if (children != null) {
+            for (File f : children) {
+                if (f.getName().startsWith("bt_")) deleteRecursive(f);
+            }
+        }
+    }
 
     private synchronized SessionManager ensureSession() {
         if (session == null) {
@@ -66,7 +105,6 @@ public class NativeTorrentPlugin extends Plugin {
             SessionManager sm = new SessionManager();
             sm.start(new SessionParams(sp));
             session = sm;
-            Log.i(TAG, "libtorrent4j started");
         }
         return session;
     }
@@ -76,19 +114,16 @@ public class NativeTorrentPlugin extends Plugin {
             httpServer = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
             httpPort = httpServer.getLocalPort();
             final ServerSocket srv = httpServer;
-            new Thread(() -> serveLoop(srv), "ciying-http-stream").start();
+            new Thread(() -> {
+                while (!srv.isClosed()) {
+                    try {
+                        final Socket client = srv.accept();
+                        httpExecutor.execute(() -> handleClient(client));
+                    } catch (IOException ignored) { break; }
+                }
+            }, "ciying-http-accept").start();
         }
-        return "http://127.0.0.1:" + httpPort + "/stream";
-    }
-
-    private void serveLoop(ServerSocket server) {
-        while (!server.isClosed()) {
-            try {
-                final Socket client = server.accept();
-                final int reqGen = generation.get();
-                new Thread(() -> handleClient(client, reqGen), "ciying-http-client").start();
-            } catch (IOException ignored) { break; }
-        }
+        return "http://127.0.0.1:" + httpPort;
     }
 
     private String mimeTypeFor(String name) {
@@ -106,75 +141,103 @@ public class NativeTorrentPlugin extends Plugin {
     }
 
     private String corsHeaders() {
-        return "Access-Control-Allow-Origin: *\r\n"
+        return "Access-Control-Allow-Origin: https://localhost\r\n"
              + "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
              + "Access-Control-Allow-Headers: Range, Content-Type\r\n"
              + "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n";
     }
 
-    private void handleClient(Socket socket, int reqGen) {
+    private boolean waitForPieceReady(StreamTarget t, long filePos) throws InterruptedException {
+        if (t.handle == null || !t.handle.isValid() || t.pieceLength <= 0) return true;
+        int piece = (int) ((t.fileOffset + filePos) / t.pieceLength);
+        try { t.handle.setPieceDeadline(piece, 0); } catch (Exception ignored) {}
+        for (int i = 0; i < 60; i++) {
+            if (t.gen != generation.get() || currentTarget != t) return false;
+            try {
+                if (t.handle.havePiece(piece)) return true;
+            } catch (Exception ignored) { return true; }
+            Thread.sleep(200);
+        }
+        return false;
+    }
+
+    private void handleClient(Socket socket) {
         try {
             socket.setSoTimeout(15000);
             BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream()));
             String requestLine = reader.readLine();
             if (requestLine == null) { socket.close(); return; }
-            boolean isOptions = requestLine.toUpperCase(Locale.ROOT).startsWith("OPTIONS ");
-            boolean isHead = requestLine.toUpperCase(Locale.ROOT).startsWith("HEAD ");
+            String[] reqParts = requestLine.split(" ");
+            String method = reqParts.length > 0 ? reqParts[0].toUpperCase(Locale.ROOT) : "GET";
+            String rawPath = reqParts.length > 1 ? reqParts[1].split("\\?", 2)[0] : "";
             String rangeHeader = null, line;
             while ((line = reader.readLine()) != null && !line.isEmpty()) {
                 if (line.toLowerCase(Locale.ROOT).startsWith("range:")) rangeHeader = line.substring(6).trim();
             }
             OutputStream out = socket.getOutputStream();
-            if (isOptions) {
+            if ("OPTIONS".equals(method)) {
                 out.write(("HTTP/1.1 204 No Content\r\n" + corsHeaders() + "Connection: close\r\n\r\n").getBytes());
-                out.flush(); socket.close(); return;
+                out.flush(); return;
             }
-            File file = currentTargetFile;
-            long totalLen = currentTargetLength;
-            if (file == null || totalLen <= 0) {
+            StreamTarget t = currentTarget;
+            if (t == null || t.length <= 0 || !rawPath.equals("/" + t.token + "/stream")) {
                 out.write(("HTTP/1.1 404 Not Found\r\n" + corsHeaders() + "Content-Length: 0\r\n\r\n").getBytes());
-                out.flush(); socket.close(); return;
+                out.flush(); return;
             }
-            int waits = 0;
-            while (!file.exists() && waits < 40 && reqGen == generation.get()) { Thread.sleep(250); waits++; }
-            if (!file.exists() || reqGen != generation.get()) {
-                out.write(("HTTP/1.1 503 Service Unavailable\r\n" + corsHeaders() + "Content-Length: 0\r\n\r\n").getBytes());
-                out.flush(); socket.close(); return;
-            }
-            long start = 0, end = totalLen - 1;
+            long totalLen = t.length, start = 0, end = totalLen - 1;
             boolean partial = false;
-            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+            if (rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
                 partial = true;
-                String[] parts = rangeHeader.substring(6).split(",")[0].trim().split("-", -1);
-                if (!parts[0].isEmpty()) start = Long.parseLong(parts[0]);
-                if (parts.length > 1 && !parts[1].isEmpty()) end = Long.parseLong(parts[1]);
-                if (end >= totalLen) end = totalLen - 1;
+                String spec = rangeHeader.substring(6).split(",")[0].trim();
+                String[] parts = spec.split("-", -1);
+                try {
+                    if (parts.length != 2) throw new IllegalArgumentException();
+                    if (parts[0].isEmpty()) {
+                        long suffix = Long.parseLong(parts[1]);
+                        if (suffix <= 0) throw new IllegalArgumentException();
+                        start = Math.max(0, totalLen - suffix);
+                        end = totalLen - 1;
+                    } else {
+                        start = Long.parseLong(parts[0]);
+                        end = parts[1].isEmpty() ? totalLen - 1 : Math.min(Long.parseLong(parts[1]), totalLen - 1);
+                    }
+                    if (start < 0 || start >= totalLen || end < start) throw new IllegalArgumentException();
+                } catch (Exception bad) {
+                    out.write(("HTTP/1.1 416 Range Not Satisfiable\r\n" + corsHeaders()
+                            + "Content-Range: bytes */" + totalLen + "\r\nContent-Length: 0\r\n\r\n").getBytes());
+                    out.flush(); return;
+                }
             }
-            long contentLen = Math.max(0, end - start + 1);
+            long contentLen = end - start + 1;
             StringBuilder h = new StringBuilder();
             h.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
             h.append(corsHeaders());
-            h.append("Content-Type: ").append(mimeTypeFor(file.getName())).append("\r\n");
+            h.append("Content-Type: ").append(mimeTypeFor(t.file.getName())).append("\r\n");
             h.append("Accept-Ranges: bytes\r\nContent-Length: ").append(contentLen).append("\r\n");
             if (partial) h.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\r\n");
             h.append("Connection: close\r\n\r\n");
             out.write(h.toString().getBytes()); out.flush();
-            if (isHead) return;
-            try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
-                raf.seek(start);
+            if ("HEAD".equals(method)) return;
+
+            int waits = 0;
+            while (!t.file.exists() && waits < 40 && t.gen == generation.get()) { Thread.sleep(250); waits++; }
+            if (!t.file.exists() || t.gen != generation.get()) return;
+
+            try (RandomAccessFile raf = new RandomAccessFile(t.file, "r")) {
                 byte[] buf = new byte[65536];
-                long rem = contentLen;
-                int eofWaits = 0;
-                while (rem > 0 && reqGen == generation.get() && currentTargetFile != null) {
-                    int n = raf.read(buf, 0, (int) Math.min(buf.length, rem));
-                    if (n <= 0) {
-                        eofWaits++;
-                        if (eofWaits > 60) break; // 最多等待 12 秒，避免僵尸线程
-                        Thread.sleep(200);
-                        continue;
+                long pos = start, rem = contentLen;
+                while (rem > 0 && t.gen == generation.get() && currentTarget == t) {
+                    if (!waitForPieceReady(t, pos)) break;
+                    raf.seek(pos);
+                    int toRead = (int) Math.min(buf.length, rem);
+                    if (t.pieceLength > 0) {
+                        int offsetInPiece = (int) ((t.fileOffset + pos) % t.pieceLength);
+                        toRead = Math.min(toRead, t.pieceLength - offsetInPiece);
                     }
-                    eofWaits = 0;
-                    out.write(buf, 0, n); rem -= n;
+                    int n = raf.read(buf, 0, toRead);
+                    if (n <= 0) { Thread.sleep(150); continue; }
+                    out.write(buf, 0, n);
+                    pos += n; rem -= n;
                 }
                 out.flush();
             }
@@ -194,12 +257,13 @@ public class NativeTorrentPlugin extends Plugin {
     }
 
     private void stopInternal() {
-        currentPhase = "idle"; currentError = null; currentStreamUrl = null;
-        currentTargetFile = null; currentTargetLength = 0;
-        TorrentHandle th = currentHandle; currentHandle = null; currentInfo = null;
-        if (session != null && th != null) { try { session.remove(th); } catch (Exception ignored) {} }
-        File dir = currentSaveDir; currentSaveDir = null;
-        if (dir != null) deleteRecursive(dir);
+        currentPhase = "idle"; currentError = null; currentStreamUrl = null; currentTarget = null;
+        final TorrentHandle th = currentHandle; currentHandle = null; currentInfo = null;
+        final File dir = currentSaveDir; currentSaveDir = null;
+        fetchExecutor.execute(() -> {
+            if (session != null && th != null) { try { session.remove(th); } catch (Exception ignored) {} }
+            if (dir != null) deleteRecursive(dir);
+        });
     }
 
     private int pickBestFileIndex(FileStorage fs) {
@@ -215,16 +279,20 @@ public class NativeTorrentPlugin extends Plugin {
         return bv >= 0 ? bv : (ba >= 0 ? ba : 0);
     }
 
-    private void selectFileInternal(int index) {
-        if (currentInfo == null || currentSaveDir == null) return;
-        FileStorage fs = currentInfo.files();
+    private void selectFileInternal(int index, int myGen) {
+        TorrentInfo ti = currentInfo; File dir = currentSaveDir; TorrentHandle th = currentHandle;
+        if (ti == null || dir == null) return;
+        FileStorage fs = ti.files();
         if (index < 0 || index >= fs.numFiles()) return;
         Priority[] pr = new Priority[fs.numFiles()];
         for (int i = 0; i < pr.length; i++) pr[i] = (i == index) ? Priority.TOP_PRIORITY : Priority.IGNORE;
-        if (currentHandle != null && currentHandle.isValid()) currentHandle.prioritizeFiles(pr);
-        currentFileIndex = index;
-        currentTargetFile = new File(currentSaveDir, fs.filePath(index));
-        currentTargetLength = fs.fileSize(index);
+        if (th != null && th.isValid()) th.prioritizeFiles(pr);
+        String token = UUID.randomUUID().toString().replace("-", "");
+        StreamTarget target = new StreamTarget(
+                new File(dir, fs.filePath(index)), fs.fileSize(index), index, myGen,
+                token, ti.pieceLength(), fs.fileOffset(index), th);
+        currentTarget = target;
+        currentStreamUrl = "http://127.0.0.1:" + httpPort + "/" + token + "/stream";
     }
 
     @PluginMethod
@@ -233,14 +301,14 @@ public class NativeTorrentPlugin extends Plugin {
         if (magnet == null || magnet.trim().isEmpty()) { call.reject("Missing magnet"); return; }
         final int myGen = generation.incrementAndGet();
         stopInternal(); currentPhase = "metadata"; currentError = null;
-        final File saveDir = new File(getContext().getCacheDir(), "bt_" + System.currentTimeMillis());
+        final File saveDir = new File(getContext().getCacheDir(), "bt_" + System.currentTimeMillis() + "_" + myGen);
         saveDir.mkdirs(); currentSaveDir = saveDir;
-        executor.execute(() -> {
+        fetchExecutor.execute(() -> {
             try {
-                String streamUrl = ensureHttpServer();
+                ensureHttpServer();
                 SessionManager sm = ensureSession();
                 byte[] metadata = sm.fetchMagnet(magnet, 60, saveDir);
-                if (myGen != generation.get()) return;
+                if (myGen != generation.get()) { deleteRecursive(saveDir); return; }
                 if (metadata == null || metadata.length == 0) {
                     currentPhase = "error";
                     currentError = "60 秒内未获取到种子元数据（可能为死链或当前网络屏蔽了 DHT/UDP 节点）";
@@ -248,8 +316,7 @@ public class NativeTorrentPlugin extends Plugin {
                 }
                 TorrentInfo ti = new TorrentInfo(metadata);
                 sm.download(ti, saveDir);
-                if (myGen != generation.get()) return;
-                // 重试等待句柄注册成功，确保顺序下载和单文件优先一定生效
+                if (myGen != generation.get()) { deleteRecursive(saveDir); return; }
                 TorrentHandle th = null;
                 for (int r = 0; r < 15 && myGen == generation.get(); r++) {
                     th = sm.find(ti.infoHash());
@@ -258,8 +325,7 @@ public class NativeTorrentPlugin extends Plugin {
                 }
                 if (th != null && th.isValid()) th.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
                 currentInfo = ti; currentHandle = th;
-                selectFileInternal(pickBestFileIndex(ti.files()));
-                currentStreamUrl = streamUrl + "?t=" + System.currentTimeMillis();
+                selectFileInternal(pickBestFileIndex(ti.files()), myGen);
                 currentPhase = "live";
             } catch (Exception ex) {
                 if (myGen != generation.get()) return;
@@ -272,35 +338,40 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void getStatus(PluginCall call) {
+        boolean includeFiles = Boolean.TRUE.equals(call.getBoolean("includeFiles", false));
         JSObject ret = new JSObject();
         ret.put("phase", currentPhase);
         if (currentError != null) ret.put("error", currentError);
         if (currentStreamUrl != null) ret.put("streamUrl", currentStreamUrl);
-        ret.put("fileIndex", currentFileIndex);
+        StreamTarget t = currentTarget;
+        ret.put("fileIndex", t != null ? t.fileIndex : 0);
         if (currentInfo != null) {
             ret.put("name", currentInfo.name());
             ret.put("infoHash", currentInfo.infoHash().toHex().toLowerCase(Locale.ROOT));
-            JSArray files = new JSArray();
-            FileStorage fs = currentInfo.files();
-            for (int i = 0; i < fs.numFiles(); i++) {
-                JSObject f = new JSObject();
-                f.put("index", i); f.put("name", fs.fileName(i));
-                f.put("path", fs.filePath(i)); f.put("length", fs.fileSize(i));
-                files.put(f);
+            if (includeFiles) {
+                JSArray files = new JSArray();
+                FileStorage fs = currentInfo.files();
+                for (int i = 0; i < fs.numFiles(); i++) {
+                    JSObject f = new JSObject();
+                    f.put("index", i); f.put("name", fs.fileName(i));
+                    f.put("path", fs.filePath(i)); f.put("length", fs.fileSize(i));
+                    files.put(f);
+                }
+                ret.put("files", files);
             }
-            ret.put("files", files);
         }
-        if (currentHandle != null && currentHandle.isValid()) {
-            TorrentStatus st = currentHandle.status();
+        TorrentHandle th = currentHandle;
+        if (th != null && th.isValid()) {
+            TorrentStatus st = th.status();
             ret.put("downloadSpeed", st.downloadRate());
             ret.put("uploadSpeed", st.uploadRate());
             ret.put("numPeers", st.numPeers());
             ret.put("downloaded", st.totalWantedDone());
-            ret.put("length", currentTargetLength > 0 ? currentTargetLength : st.totalWanted());
+            ret.put("length", t != null ? t.length : st.totalWanted());
             ret.put("progress", st.progress());
         } else {
             ret.put("downloadSpeed", 0); ret.put("uploadSpeed", 0); ret.put("numPeers", 0);
-            ret.put("downloaded", 0); ret.put("length", currentTargetLength); ret.put("progress", 0);
+            ret.put("downloaded", 0); ret.put("length", t != null ? t.length : 0); ret.put("progress", 0);
         }
         call.resolve(ret);
     }
@@ -308,11 +379,38 @@ public class NativeTorrentPlugin extends Plugin {
     @PluginMethod
     public void selectFile(PluginCall call) {
         Integer index = call.getInt("index");
-        if (index != null) {
-            selectFileInternal(index);
-            currentStreamUrl = "http://127.0.0.1:" + httpPort + "/stream?t=" + System.currentTimeMillis();
-        }
+        if (index != null) selectFileInternal(index, generation.get());
         call.resolve();
+    }
+
+    @PluginMethod
+    public void readSubtitle(PluginCall call) {
+        Integer index = call.getInt("index");
+        if (index == null || currentInfo == null || currentSaveDir == null || currentHandle == null) {
+            call.reject("找不到字幕"); return;
+        }
+        fetchExecutor.execute(() -> {
+            try {
+                FileStorage fs = currentInfo.files();
+                if (index < 0 || index >= fs.numFiles()) { call.reject("字幕索引无效"); return; }
+                currentHandle.filePriority(index, Priority.TOP_PRIORITY);
+                File sub = new File(currentSaveDir, fs.filePath(index));
+                for (int i = 0; i < 60; i++) {
+                    if (sub.exists() && sub.length() >= fs.fileSize(index) && fs.fileSize(index) > 0) break;
+                    Thread.sleep(250);
+                }
+                if (!sub.exists()) { call.reject("字幕下载超时"); return; }
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                try (FileInputStream fis = new FileInputStream(sub)) {
+                    byte[] buf = new byte[8192]; int n;
+                    while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+                }
+                JSObject ret = new JSObject();
+                ret.put("name", fs.fileName(index));
+                ret.put("text", bos.toString(StandardCharsets.UTF_8.name()));
+                call.resolve(ret);
+            } catch (Exception ex) { call.reject("读取字幕失败"); }
+        });
     }
 
     @PluginMethod
@@ -351,7 +449,8 @@ public class NativeTorrentPlugin extends Plugin {
         generation.incrementAndGet(); stopInternal();
         if (httpServer != null) { try { httpServer.close(); } catch (IOException ignored) {} }
         if (session != null) { try { session.stop(); } catch (Exception ignored) {} }
-        executor.shutdownNow();
+        httpExecutor.shutdownNow();
+        fetchExecutor.shutdownNow();
         super.handleOnDestroy();
     }
 }

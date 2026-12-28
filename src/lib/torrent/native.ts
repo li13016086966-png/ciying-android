@@ -25,8 +25,9 @@ export interface NativeStatus {
 
 interface NativeTorrentPlugin {
   start(options: { magnet: string }): Promise<{ started: boolean }>;
-  getStatus(): Promise<NativeStatus>;
+  getStatus(options?: { includeFiles?: boolean }): Promise<NativeStatus>;
   selectFile(options: { index: number }): Promise<void>;
+  readSubtitle(options: { index: number }): Promise<{ name: string; text: string }>;
   stop(): Promise<void>;
   openExternal(options: { uri: string }): Promise<void>;
   openStreamExternal(options: { url: string; mime?: string }): Promise<void>;

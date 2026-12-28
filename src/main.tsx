@@ -14,12 +14,18 @@ import { playSource, stopPlayback } from "@/lib/torrent/engine";
 import { useAppStore } from "@/lib/torrent/store";
 import "./styles.css";
 
+let lastMagnet = "";
+let lastMagnetAt = 0;
 function handleIncomingUri(rawUri: string | null | undefined) {
   if (!rawUri) return;
   const trimmed = rawUri.trim();
   if (!trimmed.toLowerCase().startsWith("magnet:")) return;
   const normalized = normalizeMagnet(trimmed);
   if (normalized) {
+    const now = Date.now();
+    if (normalized === lastMagnet && now - lastMagnetAt < 1500) return;
+    lastMagnet = normalized;
+    lastMagnetAt = now;
     void playSource(normalized);
   }
 }
@@ -40,7 +46,7 @@ void CapApp.getLaunchUrl().then((res) => {
 
 void CapApp.addListener("backButton", () => {
   const st = useAppStore.getState();
-  if (st.tab === "player" || st.playback) {
+  if (st.tab === "player") {
     void stopPlayback();
     st.setTab("library");
   } else {

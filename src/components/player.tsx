@@ -161,7 +161,7 @@ export function Player() {
           <div className="player-title-line"><h1>{playback.name}</h1><StatusPill phase={playback.phase} /></div>
           <div className="player-subtitle">{selected?.name ?? "正在读取媒体文件"}</div>
         </div>
-        <button className="icon-button stop-button" type="button" disabled={stopBusy} aria-label="停止播放" onClick={() => { setStopBusy(true); void stopPlayback(); setTab("library"); setStopBusy(false); }}><Square size={14} fill="currentColor" /> 停止</button>
+        <button className="icon-button stop-button" type="button" disabled={stopBusy} aria-label="停止播放" onClick={async () => { if (stopBusy) return; setStopBusy(true); try { await stopPlayback(); setTab("library"); } finally { setStopBusy(false); } }}><Square size={14} fill="currentColor" /> 停止</button>
       </div>
 
       <section className="player-layout">
@@ -213,7 +213,7 @@ export function Player() {
           </section>
         </aside>
       </section>
-      <div className="player-legal-note"><ShieldCheck size={14} /> 请仅播放你拥有、获准访问或已取得授权的内容。浏览器端仅支持 WebRTC 节点与 Web Seed。</div>
+      <div className="player-legal-note"><ShieldCheck size={14} /> 请仅播放你拥有、获准访问或已取得授权的内容。Android 端已启用原生 libtorrent4j (TCP/UDP/DHT) 引擎。</div>
     </div>
   );
 }
