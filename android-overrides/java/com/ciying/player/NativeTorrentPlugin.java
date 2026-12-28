@@ -14,7 +14,6 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import org.libtorrent4j.FileStorage;
 import org.libtorrent4j.Priority;
 import java.lang.reflect.Constructor;
-import org.libtorrent4j.Pair;
 import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
 import org.libtorrent4j.SettingsPack;
@@ -687,7 +686,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        saveDhtStateIfReady(sm, true);
+        saveDhtStateIfReady(session, true);
         generation.incrementAndGet(); stopInternal();
         if (httpServer != null) { try { httpServer.close(); } catch (IOException ignored) {} }
         if (session != null) { try { session.stop(); } catch (Exception ignored) {} }
@@ -775,11 +774,27 @@ public class NativeTorrentPlugin extends Plugin {
                 };
                 for (String[] rt : routers) {
                     try {
-                        sessionMgr.addDhtNode(new Pair<>(rt[0], Integer.parseInt(rt[1])));
+                        try {
+                        java.lang.reflect.Method mAdd = sessionMgr.getClass().getMethod("addDhtNode", String.class, int.class);
+                        mAdd.invoke(sessionMgr, rt[0], Integer.parseInt(rt[1]));
+                    } catch (Throwable ignored) {
+                        try {
+                            Object swigSession = sessionMgr.swig();
+                            if (swigSession != null) {
+                                Class<?> pairCls = Class.forName("org.libtorrent4j.swig.string_int_pair");
+                                Object sip = pairCls.getConstructor(String.class, int.class).newInstance(rt[0], Integer.parseInt(rt[1]));
+                                swigSession.getClass().getMethod("add_dht_node", pairCls).invoke(swigSession, sip);
+                            }
+                        } catch (Throwable ignored2) {}
+                    }
                     } catch (Throwable ignored) {}
                 }
                 if (th != null && th.isValid()) {
-                    try { th.forceDhtAnnounce(); } catch (Throwable ignored) {}
+                    try {
+                        th.getClass().getMethod("forceDHTAnnounce").invoke(th);
+                    } catch (Throwable ignored) {
+                        try { th.getClass().getMethod("forceDhtAnnounce").invoke(th); } catch (Throwable ignored2) {}
+                    }
                     try { th.forceReannounce(); } catch (Throwable ignored) {}
                 }
             }
