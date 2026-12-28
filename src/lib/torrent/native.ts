@@ -29,6 +29,7 @@ interface NativeTorrentPlugin {
   selectFile(options: { index: number }): Promise<void>;
   stop(): Promise<void>;
   openExternal(options: { uri: string }): Promise<void>;
+  openStreamExternal(options: { url: string; mime?: string }): Promise<void>;
 }
 
 export const isNativeBt = () => Capacitor.isNativePlatform();

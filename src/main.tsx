@@ -1,3 +1,10 @@
+if (typeof (Uint8Array.prototype as { toBase64?: () => string }).toBase64 !== "function") {
+  (Uint8Array.prototype as { toBase64?: () => string }).toBase64 = function (this: Uint8Array) {
+    let bin = "";
+    for (let i = 0; i < this.length; i++) bin += String.fromCharCode(this[i]!);
+    return btoa(bin);
+  };
+}
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App as CapApp } from "@capacitor/app";

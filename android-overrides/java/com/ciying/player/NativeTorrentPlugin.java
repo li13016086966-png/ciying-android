@@ -85,7 +85,8 @@ public class NativeTorrentPlugin extends Plugin {
         while (!server.isClosed()) {
             try {
                 final Socket client = server.accept();
-                new Thread(() -> handleClient(client), "ciying-http-client").start();
+                final int reqGen = generation.get();
+                new Thread(() -> handleClient(client, reqGen), "ciying-http-client").start();
             } catch (IOException ignored) { break; }
         }
     }
@@ -104,26 +105,40 @@ public class NativeTorrentPlugin extends Plugin {
         return "application/octet-stream";
     }
 
-    private void handleClient(Socket socket) {
+    private String corsHeaders() {
+        return "Access-Control-Allow-Origin: *\r\n"
+             + "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
+             + "Access-Control-Allow-Headers: Range, Content-Type\r\n"
+             + "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n";
+    }
+
+    private void handleClient(Socket socket, int reqGen) {
         try {
             socket.setSoTimeout(15000);
             BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-            if (reader.readLine() == null) { socket.close(); return; }
+            String requestLine = reader.readLine();
+            if (requestLine == null) { socket.close(); return; }
+            boolean isOptions = requestLine.toUpperCase(Locale.ROOT).startsWith("OPTIONS ");
+            boolean isHead = requestLine.toUpperCase(Locale.ROOT).startsWith("HEAD ");
             String rangeHeader = null, line;
             while ((line = reader.readLine()) != null && !line.isEmpty()) {
                 if (line.toLowerCase(Locale.ROOT).startsWith("range:")) rangeHeader = line.substring(6).trim();
             }
+            OutputStream out = socket.getOutputStream();
+            if (isOptions) {
+                out.write(("HTTP/1.1 204 No Content\r\n" + corsHeaders() + "Connection: close\r\n\r\n").getBytes());
+                out.flush(); socket.close(); return;
+            }
             File file = currentTargetFile;
             long totalLen = currentTargetLength;
-            OutputStream out = socket.getOutputStream();
             if (file == null || totalLen <= 0) {
-                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".getBytes());
+                out.write(("HTTP/1.1 404 Not Found\r\n" + corsHeaders() + "Content-Length: 0\r\n\r\n").getBytes());
                 out.flush(); socket.close(); return;
             }
             int waits = 0;
-            while (!file.exists() && waits < 40) { Thread.sleep(250); waits++; }
-            if (!file.exists()) {
-                out.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".getBytes());
+            while (!file.exists() && waits < 40 && reqGen == generation.get()) { Thread.sleep(250); waits++; }
+            if (!file.exists() || reqGen != generation.get()) {
+                out.write(("HTTP/1.1 503 Service Unavailable\r\n" + corsHeaders() + "Content-Length: 0\r\n\r\n").getBytes());
                 out.flush(); socket.close(); return;
             }
             long start = 0, end = totalLen - 1;
@@ -138,18 +153,27 @@ public class NativeTorrentPlugin extends Plugin {
             long contentLen = Math.max(0, end - start + 1);
             StringBuilder h = new StringBuilder();
             h.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+            h.append(corsHeaders());
             h.append("Content-Type: ").append(mimeTypeFor(file.getName())).append("\r\n");
             h.append("Accept-Ranges: bytes\r\nContent-Length: ").append(contentLen).append("\r\n");
             if (partial) h.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\r\n");
             h.append("Connection: close\r\n\r\n");
             out.write(h.toString().getBytes()); out.flush();
+            if (isHead) return;
             try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
                 raf.seek(start);
                 byte[] buf = new byte[65536];
                 long rem = contentLen;
-                while (rem > 0) {
+                int eofWaits = 0;
+                while (rem > 0 && reqGen == generation.get() && currentTargetFile != null) {
                     int n = raf.read(buf, 0, (int) Math.min(buf.length, rem));
-                    if (n <= 0) { Thread.sleep(200); if (currentTargetFile == null) break; continue; }
+                    if (n <= 0) {
+                        eofWaits++;
+                        if (eofWaits > 60) break; // 最多等待 12 秒，避免僵尸线程
+                        Thread.sleep(200);
+                        continue;
+                    }
+                    eofWaits = 0;
                     out.write(buf, 0, n); rem -= n;
                 }
                 out.flush();
@@ -225,7 +249,13 @@ public class NativeTorrentPlugin extends Plugin {
                 TorrentInfo ti = new TorrentInfo(metadata);
                 sm.download(ti, saveDir);
                 if (myGen != generation.get()) return;
-                TorrentHandle th = sm.find(ti.infoHash());
+                // 重试等待句柄注册成功，确保顺序下载和单文件优先一定生效
+                TorrentHandle th = null;
+                for (int r = 0; r < 15 && myGen == generation.get(); r++) {
+                    th = sm.find(ti.infoHash());
+                    if (th != null && th.isValid()) break;
+                    Thread.sleep(100);
+                }
                 if (th != null && th.isValid()) th.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
                 currentInfo = ti; currentHandle = th;
                 selectFileInternal(pickBestFileIndex(ti.files()));
@@ -300,6 +330,20 @@ public class NativeTorrentPlugin extends Plugin {
             getContext().startActivity(Intent.createChooser(intent, "选择 BT 下载器或云盘打开"));
             call.resolve();
         } catch (Exception ex) { call.reject("未找到可打开此链接的应用"); }
+    }
+
+    @PluginMethod
+    public void openStreamExternal(PluginCall call) {
+        String url = call.getString("url");
+        String mime = call.getString("mime", "video/*");
+        if (url == null || url.trim().isEmpty()) { call.reject("Missing URL"); return; }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.parse(url), mime);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(Intent.createChooser(intent, "选择外部播放器（推荐 VLC / MX Player）"));
+            call.resolve();
+        } catch (Exception ex) { call.reject("未找到外部播放器"); }
     }
 
     @Override
