@@ -89,7 +89,7 @@ function VideoStage({ streamUrl, kind, poster, subtitleIndex }: { streamUrl: str
     <video key={reloadKey} ref={videoRef} src={streamUrl} poster={poster ?? undefined} playsInline preload="metadata" onError={() => { bindMedia(null); setMediaError("WebView 不支持该视频编码/音轨（如 MKV/HEVC/AC3）或流暂时中断"); }}>
       {subtitleIndex !== null && <SubtitleTrack index={subtitleIndex} />}
     </video>
-    {mediaError && <div className="stage-error" style={{ zIndex: 6 }}><AlertCircle size={24} /><strong>播放出错</strong><span>{mediaError}</span><div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}><button className="quiet-button" type="button" onClick={() => { setMediaError(null); setReloadKey((k) => k + 1); }}>重试加载</button>{isNativeBt() && streamUrl && <button className="quiet-button" type="button" onClick={() => void NativeTorrent.openStreamExternal({ url: streamUrl })}>用外部播放器打开</button>}</div></div>}
+    {mediaError && <div className="stage-error" style={{ zIndex: 6 }}><AlertCircle size={24} /><strong>播放出错</strong><span>{mediaError}</span><div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}><button className="quiet-button" type="button" onClick={() => { setMediaError(null); setReloadKey((k) => k + 1); }}>重试加载</button>{isNativeBt() && streamUrl && <button className="quiet-button" type="button" onClick={() => void NativeTorrent.openStreamExternal({ url: streamUrl }).catch((err: unknown) => { setMediaError(err instanceof Error ? err.message : "缓冲不足，请稍后再试"); })}>用外部播放器打开</button>}</div></div>}
   </div>;
 }
 
@@ -175,7 +175,7 @@ export function Player() {
             {isLoading && <div className="stage-loading"><LoaderCircle className="spin" size={21} /><strong>{playback.phase === "metadata" ? "正在寻找种子文件" : "正在启动串流"}</strong><span>连接建立后会自动列出媒体文件</span><button className="quiet-button" type="button" style={{ marginTop: 12 }} onClick={() => { void stopPlayback(); setTab("library"); }}>取消并返回</button></div>}
             {playback.phase === "error" && <div className="stage-error"><AlertCircle size={24} /><strong>暂时无法连接</strong><span>{playback.error}</span><div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}><button className="quiet-button" type="button" onClick={() => setTab("library")}>重新添加链接</button>{isNativeBt() && playback.magnet && <button className="quiet-button" type="button" onClick={() => void NativeTorrent.openExternal({ uri: playback.magnet })}>用其他应用打开</button>}</div></div>}
             {playback.phase === "live" && playback.kind === "other" && <div className="stage-error"><FileVideo size={24} /><strong>没有可直接播放的媒体文件</strong><span>这个种子可能只包含压缩包、文档或其他格式。请尝试包含 MP4、WebM、MP3 等媒体文件的种子。</span></div>}
-            {playback.phase === "live" && playback.kind !== "other" && <div className="stage-live-label"><span /> LIVE STREAM</div>}{playback.phase === "live" && isNativeBt() && playback.streamUrl && <button className="quiet-button" type="button" style={{ position: "absolute", right: 10, bottom: 10, zIndex: 5 }} onClick={() => void NativeTorrent.openStreamExternal({ url: playback.streamUrl! })}>外部播放器</button>}
+            {playback.phase === "live" && playback.kind !== "other" && <div className="stage-live-label"><span /> LIVE STREAM</div>}{playback.phase === "live" && isNativeBt() && playback.streamUrl && <button className="quiet-button" type="button" style={{ position: "absolute", right: 10, bottom: 10, zIndex: 5 }} onClick={() => void NativeTorrent.openStreamExternal({ url: playback.streamUrl! }).catch((err: unknown) => { useAppStore.getState().patchPlayback({ notice: err instanceof Error ? err.message : "缓冲不足，请稍后再试" }); })}>外部播放器</button>}
           </div>
           <MediaControls kind={playback.kind} />
           {playback.notice && <div className="playback-notice"><AlertCircle size={15} /><span>{playback.notice}</span></div>}
@@ -194,6 +194,7 @@ export function Player() {
               <div><small>已接收</small><strong>{formatBytes(playback.downloaded)}</strong></div>
               <div><small>文件大小</small><strong>{formatBytes(playback.length)}</strong></div>
               <div><small>连接节点</small><strong>{playback.numPeers}</strong></div>
+              {isNativeBt() && <div><small>DHT 节点</small><strong>{playback.dhtNodes ?? "—"}</strong></div>}
               <div><small>剩余时间</small><strong>{formatEta(playback.eta)}</strong></div>
             </div>
             <div className="info-hash"><small>INFO HASH</small><span>{playback.infoHash || "等待元数据…"}</span></div>

@@ -571,21 +571,30 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void openStreamExternal(PluginCall call) {
-        String url = call.getString("url");
-        String mime = call.getString("mime", "video/*");
         StreamTarget t = currentTarget;
+        TorrentHandle th = currentHandle;
+        if (t == null || t.file == null || !t.file.exists()) {
+            call.reject("缓冲尚未就绪，请稍后再用外部播放器");
+            return;
+        }
+        long done = 0;
+        if (th != null && th.isValid()) {
+            try {
+                long[] fp = th.fileProgress();
+                if (fp != null && t.fileIndex >= 0 && t.fileIndex < fp.length) done = fp[t.fileIndex];
+            } catch (Exception ignored) {}
+        }
+        long total = t.length;
+        boolean enough = (done >= 2L * 1024L * 1024L) || (total > 0 && done * 20L >= total) || (total > 0 && done >= total);
+        if (!enough) {
+            call.reject("缓冲不足（需至少 2MB 或 5%），请稍后再用外部播放器");
+            return;
+        }
         try {
+            Uri contentUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", t.file);
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            if (t != null && t.file != null && t.file.exists() && t.file.length() > 0) {
-                Uri contentUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", t.file);
-                intent.setDataAndType(contentUri, mimeTypeFor(t.file.getName()));
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            } else if (url != null && !url.trim().isEmpty()) {
-                intent.setDataAndType(Uri.parse(url), mime);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            } else {
-                call.reject("没有可播放的文件或串流地址"); return;
-            }
+            intent.setDataAndType(contentUri, mimeTypeFor(t.file.getName()));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(Intent.createChooser(intent, "选择外部播放器（推荐 VLC / MX Player）"));
             call.resolve();
         } catch (Exception ex) {

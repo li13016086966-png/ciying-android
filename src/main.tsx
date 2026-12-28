@@ -69,17 +69,6 @@ window.addEventListener("ciying-torrent", (ev: Event) => {
   handleIncomingTorrent((ev as CustomEvent<{ base64?: string; name?: string }>).detail);
 });
 
-const win = window as { __ciyingPendingMagnet?: string; __ciyingPendingTorrent?: { base64?: string; name?: string } };
-if (win.__ciyingPendingMagnet) {
-  const m = win.__ciyingPendingMagnet;
-  delete win.__ciyingPendingMagnet;
-  handleIncomingUri(m);
-}
-if (win.__ciyingPendingTorrent) {
-  const t = win.__ciyingPendingTorrent;
-  delete win.__ciyingPendingTorrent;
-  handleIncomingTorrent(t);
-}
 
 const rootEl = document.getElementById("root");
 if (rootEl) {

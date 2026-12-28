@@ -367,6 +367,7 @@ async function startNativeSource(gen: number, source: string | Uint8Array, hint:
           downloadSpeed: speed,
           uploadSpeed: st.uploadSpeed ?? 0,
           numPeers: st.numPeers ?? 0,
+          dhtNodes: st.dhtNodes ?? 0,
           progress: st.progress ?? (length ? downloaded / length : 0),
           downloaded,
           length,
@@ -393,6 +394,7 @@ async function startNativeSource(gen: number, source: string | Uint8Array, hint:
           phase: "metadata",
           downloadSpeed: st.downloadSpeed ?? 0,
           numPeers: st.numPeers ?? 0,
+          dhtNodes: st.dhtNodes ?? 0,
           notice: `正在寻找节点…（DHT 节点：${st.dhtNodes ?? 0}）` + (noticeFor("metadata", 0, st.downloadSpeed ?? 0, true) ? " " + noticeFor("metadata", 0, st.downloadSpeed ?? 0, true) : ""),
         });
       }

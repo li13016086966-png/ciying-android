@@ -244,10 +244,18 @@ function LibraryView() {
       <section className="compat-note">
         <div className="compat-icon"><Info size={17} /></div>
         <div>
-          <strong>关于浏览器端 BT 连接</strong>
-          <p>网页环境通过 WebRTC 连接支持 WebTorrent 的节点，也可以读取 Web Seed。只有普通 TCP / UDP BT 节点的磁力链接，可能无法在手机浏览器中连接。</p>
+          {isNativeBt() ? (
+            <>
+              <h3>关于 Android 原生 BT 引擎</h3>
+              <p>当前已启用原生 <strong>libtorrent4j（TCP / UDP / DHT）</strong> 引擎，支持普通磁力链接与 <strong>.torrent</strong> 种子导入。若遇到 WebView 不支持的视频编码（如部分 MKV / HEVC / AC3），可在缓冲达到 2MB 或 5% 后点击「外部播放器」交给 VLC / MX Player 播放。请仅播放你有权访问的内容。</p>
+            </>
+          ) : (
+            <>
+              <h3>关于浏览器端 BT 连接</h3>
+              <p>网页版使用 WebTorrent，只能连接支持 WebRTC 的节点或读取链接里的 Web Seed；普通 TCP / UDP 磁力链接通常无法直接在浏览器中播放。请仅播放你有权访问的内容。</p>
+            </>
+          )}
         </div>
-        <a href="https://webtorrent.io/docs" target="_blank" rel="noreferrer">技术说明 <ArrowRight size={13} /></a>
       </section>
     </div>
   );

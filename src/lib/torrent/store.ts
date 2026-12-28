@@ -29,6 +29,7 @@ export interface Playback {
   downloadSpeed: number;
   uploadSpeed: number;
   numPeers: number;
+  dhtNodes?: number;
   progress: number;
   downloaded: number;
   length: number;
