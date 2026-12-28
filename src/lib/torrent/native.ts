@@ -1,0 +1,35 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
+
+export interface NativeFile {
+  index: number;
+  name: string;
+  path: string;
+  length: number;
+}
+
+export interface NativeStatus {
+  phase: "idle" | "metadata" | "live" | "error";
+  error?: string;
+  streamUrl?: string;
+  fileIndex?: number;
+  name?: string;
+  infoHash?: string;
+  files?: NativeFile[];
+  downloadSpeed?: number;
+  uploadSpeed?: number;
+  numPeers?: number;
+  downloaded?: number;
+  length?: number;
+  progress?: number;
+}
+
+interface NativeTorrentPlugin {
+  start(options: { magnet: string }): Promise<{ started: boolean }>;
+  getStatus(): Promise<NativeStatus>;
+  selectFile(options: { index: number }): Promise<void>;
+  stop(): Promise<void>;
+  openExternal(options: { uri: string }): Promise<void>;
+}
+
+export const isNativeBt = () => Capacitor.isNativePlatform();
+export const NativeTorrent = registerPlugin<NativeTorrentPlugin>("NativeTorrent");

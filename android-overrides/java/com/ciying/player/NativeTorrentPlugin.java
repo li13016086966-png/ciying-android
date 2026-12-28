@@ -196,7 +196,7 @@ public class NativeTorrentPlugin extends Plugin {
         FileStorage fs = currentInfo.files();
         if (index < 0 || index >= fs.numFiles()) return;
         Priority[] pr = new Priority[fs.numFiles()];
-        for (int i = 0; i < pr.length; i++) pr[i] = (i == index) ? Priority.SEVEN : Priority.IGNORE;
+        for (int i = 0; i < pr.length; i++) pr[i] = (i == index) ? Priority.TOP_PRIORITY : Priority.IGNORE;
         if (currentHandle != null && currentHandle.isValid()) currentHandle.prioritizeFiles(pr);
         currentFileIndex = index;
         currentTargetFile = new File(currentSaveDir, fs.filePath(index));
