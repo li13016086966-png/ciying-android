@@ -149,8 +149,14 @@ public class NativeTorrentPlugin extends Plugin {
 
     private boolean waitForPieceReady(StreamTarget t, long filePos) throws InterruptedException {
         if (t.handle == null || !t.handle.isValid() || t.pieceLength <= 0) return true;
+        int numPieces = currentInfo != null ? currentInfo.numPieces() : Integer.MAX_VALUE;
         int piece = (int) ((t.fileOffset + filePos) / t.pieceLength);
-        try { t.handle.setPieceDeadline(piece, 0); } catch (Exception ignored) {}
+        if (piece < 0 || piece >= numPieces) return false;
+        try {
+            t.handle.setPieceDeadline(piece, 0);
+            if (piece + 1 < numPieces) t.handle.setPieceDeadline(piece + 1, 150);
+            if (piece + 2 < numPieces) t.handle.setPieceDeadline(piece + 2, 300);
+        } catch (Exception ignored) {}
         for (int i = 0; i < 60; i++) {
             if (t.gen != generation.get() || currentTarget != t) return false;
             try {
@@ -316,7 +322,11 @@ public class NativeTorrentPlugin extends Plugin {
                 }
                 TorrentInfo ti = new TorrentInfo(metadata);
                 sm.download(ti, saveDir);
-                if (myGen != generation.get()) { deleteRecursive(saveDir); return; }
+                if (myGen != generation.get()) {
+                    try { TorrentHandle stale = sm.find(ti.infoHash()); if (stale != null && stale.isValid()) sm.remove(stale); } catch (Exception ignored) {}
+                    deleteRecursive(saveDir);
+                    return;
+                }
                 TorrentHandle th = null;
                 for (int r = 0; r < 15 && myGen == generation.get(); r++) {
                     th = sm.find(ti.infoHash());
@@ -391,15 +401,34 @@ public class NativeTorrentPlugin extends Plugin {
         }
         fetchExecutor.execute(() -> {
             try {
-                FileStorage fs = currentInfo.files();
+                final int subGen = generation.get();
+                TorrentInfo ti = currentInfo; TorrentHandle th = currentHandle; File dir = currentSaveDir;
+                FileStorage fs = ti.files();
                 if (index < 0 || index >= fs.numFiles()) { call.reject("字幕索引无效"); return; }
-                currentHandle.filePriority(index, Priority.TOP_PRIORITY);
-                File sub = new File(currentSaveDir, fs.filePath(index));
+                long subSize = fs.fileSize(index);
+                if (subSize <= 0 || subSize > 10L * 1024L * 1024L) { call.reject("字幕大小异常（超过 10MB）"); return; }
+                th.filePriority(index, Priority.TOP_PRIORITY);
+                int pieceLen = ti.pieceLength();
+                long offset = fs.fileOffset(index);
+                int firstP = pieceLen > 0 ? (int) (offset / pieceLen) : 0;
+                int lastP = pieceLen > 0 ? (int) ((offset + subSize - 1) / pieceLen) : 0;
+                for (int pIdx = firstP; pIdx <= lastP; pIdx++) {
+                    try { th.setPieceDeadline(pIdx, 0); } catch (Exception ignored) {}
+                }
+                File sub = new File(dir, fs.filePath(index));
+                boolean ready = false;
                 for (int i = 0; i < 60; i++) {
-                    if (sub.exists() && sub.length() >= fs.fileSize(index) && fs.fileSize(index) > 0) break;
+                    if (subGen != generation.get()) { call.reject("已取消"); return; }
+                    boolean allHave = sub.exists();
+                    if (allHave && pieceLen > 0) {
+                        for (int pIdx = firstP; pIdx <= lastP; pIdx++) {
+                            if (!th.havePiece(pIdx)) { allHave = false; break; }
+                        }
+                    }
+                    if (allHave) { ready = true; break; }
                     Thread.sleep(250);
                 }
-                if (!sub.exists()) { call.reject("字幕下载超时"); return; }
+                if (!ready) { call.reject("字幕下载超时"); return; }
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
                 try (FileInputStream fis = new FileInputStream(sub)) {
                     byte[] buf = new byte[8192]; int n;

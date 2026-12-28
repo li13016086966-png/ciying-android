@@ -36,7 +36,7 @@ function StatusPill({ phase }: { phase: string }) {
 }
 
 function SubtitleTrack({ index }: { index: number | null }) {
-  const [track, setTrack] = useState<{ url: string; label: string } | null>(null);
+  const [track, setTrack] = useState<{ url: string; label: string; lang: string } | null>(null);
   useEffect(() => {
     let alive = true;
     let currentUrl: string | null = null;
@@ -50,7 +50,7 @@ function SubtitleTrack({ index }: { index: number | null }) {
         return;
       }
       currentUrl = loaded.url;
-      setTrack({ url: loaded.url, label: loaded.label });
+      setTrack({ url: loaded.url, label: loaded.label, lang: loaded.lang || "und" });
     }).catch(() => setTrack(null));
     return () => {
       alive = false;
@@ -58,7 +58,7 @@ function SubtitleTrack({ index }: { index: number | null }) {
     };
   }, [index]);
   if (!track) return null;
-  return <track kind="subtitles" src={track.url} srcLang="zh" label={track.label} default />;
+  return <track kind="subtitles" src={track.url} srcLang={track.lang} label={track.label} default />;
 }
 
 function VideoStage({ streamUrl, kind, poster, subtitleIndex }: { streamUrl: string | null; kind: string | null; poster: string | null; subtitleIndex: number | null }) {

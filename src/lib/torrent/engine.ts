@@ -298,7 +298,9 @@ export interface PlayHint {
 
 
 let nativeTimer: number | null = null;
-function stopNativePoll() {
+let nativePollBusy = false;
+let nativeFilesCache: MediaFile[] = [];
+function stopNativePoll() { nativePollBusy = false;
   if (nativeTimer !== null) {
     window.clearInterval(nativeTimer);
     nativeTimer = null;
@@ -307,6 +309,8 @@ function stopNativePoll() {
 
 async function startNativeMagnet(gen: number, magnet: string, hint: PlayHint) {
   stopNativePoll();
+  nativeFilesCache = [];
+  if (slot.client) { void dropCurrent(slot.client); }
   useAppStore.getState().patchPlayback({ phase: "metadata", notice: "正在通过原生 BT 引擎 (TCP/UDP/DHT) 寻找节点..." });
   try {
     await NativeTorrent.start({ magnet });
@@ -316,22 +320,22 @@ async function startNativeMagnet(gen: number, magnet: string, hint: PlayHint) {
   }
   nativeTimer = window.setInterval(async () => {
     if (gen !== slot.gen) { stopNativePoll(); return; }
+    if (nativePollBusy) return;
+    nativePollBusy = true;
     try {
-      const st = await NativeTorrent.getStatus();
+      const needFiles = nativeFilesCache.length === 0;
+      const st = await NativeTorrent.getStatus({ includeFiles: needFiles });
       if (gen !== slot.gen) return;
       if (st.phase === "error") {
         stopNativePoll();
         fail(gen, st.error || "原生 BT 连接失败");
         return;
       }
-      if (st.phase === "live" && st.files?.length) {
-        const mapped = st.files.map((f) => ({
-          index: f.index,
-          name: f.name,
-          path: f.path,
-          length: f.length,
-          kind: kindOf(f.name),
-        }));
+      if (st.files?.length) {
+        nativeFilesCache = st.files.map((f) => ({ index: f.index, name: f.name, path: f.path, length: f.length, kind: kindOf(f.name) }));
+      }
+      if (st.phase === "live" && nativeFilesCache.length) {
+        const mapped = nativeFilesCache;
         const idx = st.fileIndex ?? 0;
         const chosen = mapped[idx] ?? mapped[0];
         const speed = st.downloadSpeed ?? 0;
@@ -377,6 +381,8 @@ async function startNativeMagnet(gen: number, magnet: string, hint: PlayHint) {
       }
     } catch {
       /* ignore transient poll error */
+    } finally {
+      nativePollBusy = false;
     }
   }, 600);
 }
@@ -419,6 +425,7 @@ export async function playSource(source: string | Uint8Array, hint: PlayHint = {
     await startNativeMagnet(gen, source, hint);
     return;
   }
+  if (isNativeBt()) { stopNativePoll(); nativeFilesCache = []; void NativeTorrent.stop().catch(() => undefined); }
   try {
     const client = await ensureClient();
     if (gen !== slot.gen) return;
@@ -457,7 +464,7 @@ export async function playSource(source: string | Uint8Array, hint: PlayHint = {
 }
 
 export function focusFile(index: number) {
-  if (isNativeBt()) { void NativeTorrent.selectFile({ index }); return; }
+  if (isNativeBt()) { const target = nativeFilesCache.find((f) => f.index === index); if (target) useAppStore.getState().patchPlayback({ fileIndex: index, kind: target.kind, streamUrl: null }); void NativeTorrent.selectFile({ index }); return; }
   const torrent = slot.torrent;
   if (!torrent?.files?.[index]) return;
   selectOnly(index);
@@ -465,6 +472,11 @@ export function focusFile(index: number) {
 }
 
 export async function loadSubtitle(index: number): Promise<{ url: string; label: string; lang: string }> {
+  if (isNativeBt()) {
+    const res = await NativeTorrent.readSubtitle({ index });
+    const vtt = /\.vtt$/i.test(res.name) ? res.text : srtToVtt(res.text);
+    return { url: URL.createObjectURL(new Blob([vtt], { type: "text/vtt" })), label: subLabel(res.name), lang: subLang(res.name) };
+  }
   const torrent = slot.torrent;
   const file = torrent?.files[index];
   if (!torrent || !file) throw new Error("找不到字幕");
