@@ -14,7 +14,7 @@ fi
 
 echo "==> 4/5 写入磁映定制配置（图标、暗色主题、magnet: 与 .torrent 关联）..."
 cp -r android-overrides/* android/app/src/main/
-node -e 'const fs=require("fs");const p="android/app/build.gradle";let g=fs.readFileSync(p,"utf8");if(!g.includes("libtorrent4j")){g=g.replace("dependencies {","dependencies {\n    implementation \"org.libtorrent4j:libtorrent4j:2.1.0-38\"\n    implementation \"org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-38\\"\\n    implementation \\"org.libtorrent4j:libtorrent4j-android-arm:2.1.0-38\\"\\n    implementation \\"org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-38\"");g=g.replace("android {","android {\n    packagingOptions { jniLibs { useLegacyPackaging true } }");fs.writeFileSync(p,g);}'
+node patch-gradle.mjs
 npx cap sync android
 
 echo "==> 5/5 编译 Debug APK..."
