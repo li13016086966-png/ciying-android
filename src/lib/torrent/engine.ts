@@ -1,0 +1,412 @@
+import { infoHashFromMagnet, nameFromMagnet, WSS_TRACKERS } from "@/lib/magnet";
+import { posterFor } from "@/lib/torrent/catalog";
+import { useAppStore, type FileKind, type MediaFile, type Playback, type SubtitleCue } from "@/lib/torrent/store";
+import type { WtClient, WtFile, WtTorrent } from "webtorrent";
+
+interface Slot {
+  client: WtClient | null;
+  server: boolean;
+  torrent: WtTorrent | null;
+  fileIndex: number;
+  gen: number;
+  timer: number | null;
+  startedAt: number;
+  stallAt: number;
+  savedHash: string;
+}
+
+const root = globalThis as { __ciying?: Slot };
+const slot: Slot = root.__ciying ?? {
+  client: null,
+  server: false,
+  torrent: null,
+  fileIndex: 0,
+  gen: 0,
+  timer: null,
+  startedAt: 0,
+  stallAt: 0,
+  savedHash: "",
+};
+root.__ciying = slot;
+
+const LANG: Record<string, string> = {
+  en: "英语",
+  zh: "中文",
+  de: "德语",
+  es: "西班牙语",
+  fr: "法语",
+  it: "意大利语",
+  nl: "荷兰语",
+  pl: "波兰语",
+  pt: "葡萄牙语",
+  ru: "俄语",
+  no: "挪威语",
+  ja: "日语",
+  ko: "韩语",
+};
+
+export function kindOf(name: string): FileKind {
+  if (/\.(mp4|m4v|webm|ogv|mov|mkv)$/i.test(name)) return "video";
+  if (/\.(mp3|m4a|aac|ogg|oga|flac|wav|opus)$/i.test(name)) return "audio";
+  if (/\.(jpg|jpeg|png|gif|webp|avif)$/i.test(name)) return "image";
+  if (/\.(srt|vtt)$/i.test(name)) return "subtitle";
+  return "other";
+}
+
+function subLang(name: string): string {
+  const match = name.match(/\.([a-z]{2})(?:[-_][a-z]+)?\.(?:srt|vtt)$/i);
+  return (match?.[1] ?? "und").toLowerCase();
+}
+
+function subLabel(name: string): string {
+  const lang = subLang(name);
+  return LANG[lang] ?? lang.toUpperCase();
+}
+
+function mapFiles(files: WtFile[]): MediaFile[] {
+  return files.map((file, index) => ({
+    index,
+    name: file.name,
+    path: file.path,
+    length: file.length,
+    kind: kindOf(file.name),
+  }));
+}
+
+function pickIndex(files: MediaFile[], prefer: FileKind | null): number {
+  const videos = files.filter((file) => file.kind === "video");
+  if (videos.length && prefer !== "audio") {
+    return [...videos].sort((a, b) => b.length - a.length)[0]?.index ?? 0;
+  }
+  const audios = files.filter((file) => file.kind === "audio").sort((a, b) => a.name.localeCompare(b.name));
+  if (audios.length) return audios[0]?.index ?? 0;
+  const images = files.filter((file) => file.kind === "image");
+  if (images.length) return images[0]?.index ?? 0;
+  return files[0]?.index ?? 0;
+}
+
+function selectOnly(index: number) {
+  const torrent = slot.torrent;
+  if (!torrent?.files) return;
+  torrent.files.forEach((file) => file.deselect());
+  torrent.files[index]?.select(1);
+  slot.fileIndex = index;
+}
+
+function noticeFor(phase: Playback["phase"], progress: number, speed: number): string | null {
+  const elapsed = Date.now() - slot.startedAt;
+  if (phase === "metadata" && elapsed > 18000) {
+    return "还没有影片信息。浏览器只能连接 WebRTC 节点，或读取链接里的 Web Seed。";
+  }
+  if (phase === "live" && progress < 0.005 && speed < 1500) {
+    if (!slot.stallAt) slot.stallAt = Date.now();
+    if (Date.now() - slot.stallAt > 12000) {
+      return "几乎没有数据进来。这条链接可能没有网页节点，也没有可用的 Web Seed。";
+    }
+  } else {
+    slot.stallAt = 0;
+  }
+  return null;
+}
+
+function publish() {
+  const playback = useAppStore.getState().playback;
+  if (!playback || playback.phase === "error") return;
+  const torrent = slot.torrent;
+  if (!torrent) return;
+
+  if (!torrent.ready || !torrent.files?.length) {
+    useAppStore.getState().patchPlayback({
+      phase: "metadata",
+      downloadSpeed: torrent.downloadSpeed || 0,
+      uploadSpeed: torrent.uploadSpeed || 0,
+      numPeers: torrent.numPeers || 0,
+      notice: noticeFor("metadata", 0, torrent.downloadSpeed || 0),
+    });
+    return;
+  }
+
+  const files = mapFiles(torrent.files);
+  if (!files[slot.fileIndex]) slot.fileIndex = pickIndex(files, playback.kind);
+  const file = torrent.files[slot.fileIndex];
+  if (!file) return;
+  const kind = kindOf(file.name);
+  let streamUrl: string | null = null;
+  if (kind === "video" || kind === "audio" || kind === "image") {
+    try {
+      streamUrl = file.streamURL;
+    } catch {
+      streamUrl = null;
+    }
+  }
+  const speed = torrent.downloadSpeed || 0;
+  const downloaded = file.downloaded || 0;
+  const length = file.length || 0;
+  const progress = length ? downloaded / length : 0;
+  const infoHash = (torrent.infoHash || "").toLowerCase();
+  const poster = posterFor(infoHash) ?? playback.poster;
+  const subtitles: SubtitleCue[] = files
+    .filter((item) => item.kind === "subtitle")
+    .map((item) => ({ index: item.index, lang: subLang(item.name), label: subLabel(item.name) }));
+
+  useAppStore.getState().patchPlayback({
+    infoHash,
+    name: torrent.name || playback.name,
+    magnet: torrent.magnetURI || playback.magnet,
+    phase: "live",
+    error: null,
+    notice: noticeFor("live", progress, speed),
+    downloadSpeed: speed,
+    uploadSpeed: torrent.uploadSpeed || 0,
+    numPeers: torrent.numPeers || 0,
+    progress,
+    downloaded,
+    length,
+    eta: speed > 0 ? ((length - downloaded) / speed) * 1000 : Number.POSITIVE_INFINITY,
+    files,
+    fileIndex: slot.fileIndex,
+    streamUrl,
+    kind,
+    subtitles,
+    poster,
+  });
+
+  if (infoHash && slot.savedHash !== infoHash && (torrent.magnetURI || playback.magnet)) {
+    slot.savedHash = infoHash;
+    useAppStore.getState().remember({
+      infoHash,
+      name: torrent.name || playback.name,
+      magnet: torrent.magnetURI || playback.magnet,
+      poster,
+      kind: kind === "audio" ? "audio" : kind === "video" ? "video" : "other",
+      playedAt: Date.now(),
+    });
+  }
+}
+
+function ensureTick() {
+  if (slot.timer !== null || typeof window === "undefined") return;
+  slot.timer = window.setInterval(() => {
+    if (slot.torrent) publish();
+  }, 500);
+}
+
+function stopTick() {
+  if (slot.timer !== null && typeof window !== "undefined") {
+    window.clearInterval(slot.timer);
+    slot.timer = null;
+  }
+}
+
+function humanize(err: unknown): string {
+  const msg = err instanceof Error ? err.message : "无法播放这条磁力链";
+  if (/invalid worker/i.test(msg)) return "浏览器没有允许本地播放服务";
+  if (/activated/i.test(msg)) return "播放服务还没就绪，请再点一次";
+  if (/secure context/i.test(msg)) return "需要安全连接才能播放磁力链";
+  return msg || "无法播放这条磁力链";
+}
+
+function fail(gen: number, message: string) {
+  if (gen !== slot.gen) return;
+  stopTick();
+  const playback = useAppStore.getState().playback;
+  if (!playback) return;
+  useAppStore.getState().patchPlayback({ phase: "error", error: message, notice: null });
+}
+
+function serviceWorkerScope(): string {
+  return "/";
+}
+
+function serviceWorkerUrl(): string {
+  return "/sw.min.js";
+}
+
+async function bootServiceWorker(): Promise<ServiceWorkerRegistration> {
+  if (!("serviceWorker" in navigator)) throw new Error("这个浏览器不能在本地串流磁力链");
+  if (!window.isSecureContext) throw new Error("需要安全连接才能播放磁力链");
+
+  let resolveControl = () => {};
+  const controlled = new Promise<void>((resolve) => {
+    resolveControl = resolve;
+    if (navigator.serviceWorker.controller) resolve();
+  });
+  const onChange = () => resolveControl();
+  navigator.serviceWorker.addEventListener("controllerchange", onChange);
+  try {
+    await navigator.serviceWorker.register(serviceWorkerUrl(), {
+      scope: serviceWorkerScope(),
+      updateViaCache: "none",
+    });
+    const reg = await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await Promise.race([
+        controlled,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
+      ]);
+    }
+    const active = reg.active;
+    if (!active || (active.state !== "activated" && active.state !== "activating")) {
+      throw new Error("播放服务还没就绪，请再点一次");
+    }
+    return reg;
+  } finally {
+    navigator.serviceWorker.removeEventListener("controllerchange", onChange);
+  }
+}
+
+async function ensureClient(): Promise<WtClient> {
+  if (slot.client && slot.server) return slot.client;
+  const imported = await import("webtorrent");
+  const Ctor = imported.default;
+  if (typeof Ctor !== "function") throw new Error("播放器组件加载失败");
+  if (!slot.client) {
+    slot.client = new Ctor({ maxConns: 55, webSeeds: true });
+    slot.client.on("error", (err) => {
+      fail(slot.gen, humanize(err));
+    });
+  }
+  if (!slot.server) {
+    const reg = await bootServiceWorker();
+    slot.client.createServer({ controller: reg });
+    slot.server = true;
+  }
+  return slot.client;
+}
+
+async function dropCurrent(client: WtClient) {
+  const torrent = slot.torrent;
+  slot.torrent = null;
+  if (!torrent) return;
+  try {
+    await client.remove(torrent, { destroyStore: true });
+  } catch {
+    /* already removed */
+  }
+}
+
+export interface PlayHint {
+  name?: string;
+  poster?: string | null;
+  kind?: FileKind | null;
+}
+
+export async function playSource(source: string | Uint8Array, hint: PlayHint = {}) {
+  stopTick();
+  const gen = ++slot.gen;
+  slot.startedAt = Date.now();
+  slot.stallAt = 0;
+  slot.savedHash = "";
+  slot.fileIndex = 0;
+
+  const magnet = typeof source === "string" ? source : "";
+  const guessed = magnet ? nameFromMagnet(magnet) : null;
+  const hash = magnet ? infoHashFromMagnet(magnet) : null;
+  useAppStore.getState().setPlayback({
+    infoHash: hash && /^[a-f0-9]{40}$/.test(hash) ? hash : "",
+    name: hint.name || guessed || "正在打开",
+    magnet,
+    phase: "starting",
+    error: null,
+    notice: null,
+    downloadSpeed: 0,
+    uploadSpeed: 0,
+    numPeers: 0,
+    progress: 0,
+    downloaded: 0,
+    length: 0,
+    eta: Number.POSITIVE_INFINITY,
+    files: [],
+    fileIndex: 0,
+    streamUrl: null,
+    kind: hint.kind ?? null,
+    subtitles: [],
+    poster: hint.poster ?? (hash ? posterFor(hash) : null),
+  });
+  useAppStore.getState().setTab("player");
+
+  try {
+    const client = await ensureClient();
+    if (gen !== slot.gen) return;
+    await dropCurrent(client);
+    if (gen !== slot.gen) return;
+    useAppStore.getState().patchPlayback({ phase: "metadata" });
+
+    const torrent = client.add(
+      source,
+      {
+        strategy: "sequential",
+        maxWebConns: 6,
+        destroyStoreOnDestroy: true,
+        announce: WSS_TRACKERS,
+        storeCacheSlots: 80,
+      },
+      (ready) => {
+        if (gen !== slot.gen) return;
+        slot.torrent = ready;
+        const files = mapFiles(ready.files ?? []);
+        const index = pickIndex(files, hint.kind ?? null);
+        selectOnly(index);
+        publish();
+      },
+    );
+    slot.torrent = torrent;
+    torrent.on("error", (err) => {
+      if (gen !== slot.gen) return;
+      fail(gen, humanize(err));
+    });
+    ensureTick();
+    publish();
+  } catch (err) {
+    fail(gen, humanize(err));
+  }
+}
+
+export function focusFile(index: number) {
+  const torrent = slot.torrent;
+  if (!torrent?.files?.[index]) return;
+  selectOnly(index);
+  publish();
+}
+
+export async function loadSubtitle(index: number): Promise<{ url: string; label: string; lang: string }> {
+  const torrent = slot.torrent;
+  const file = torrent?.files[index];
+  if (!torrent || !file) throw new Error("找不到字幕");
+  file.select(0);
+  const buf = await file.arrayBuffer();
+  torrent.files[slot.fileIndex]?.select(1);
+  const text = new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(buf));
+  const vtt = /\.vtt$/i.test(file.name) ? text : srtToVtt(text);
+  return {
+    url: URL.createObjectURL(new Blob([vtt], { type: "text/vtt" })),
+    label: subLabel(file.name),
+    lang: subLang(file.name),
+  };
+}
+
+export async function stopPlayback() {
+  slot.gen += 1;
+  stopTick();
+  const client = slot.client;
+  const torrent = slot.torrent;
+  slot.torrent = null;
+  slot.savedHash = "";
+  useAppStore.getState().setPlayback(null);
+  if (client && torrent) {
+    try {
+      await client.remove(torrent, { destroyStore: true });
+    } catch {
+      /* already removed */
+    }
+  }
+}
+
+function srtToVtt(srt: string): string {
+  const body = srt
+    .replace(/^\uFEFF/, "")
+    .replace(/\r+/g, "")
+    .trim()
+    .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+  return `WEBVTT\n\n${body}\n`;
+}
