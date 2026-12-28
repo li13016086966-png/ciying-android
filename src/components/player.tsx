@@ -1,4 +1,4 @@
-import { isNativeBt, NativeTorrent } from "@/lib/torrent/native";
+import { isNativeBt, NativeTorrent, openNativePlayer } from "@/lib/torrent/native";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowDown,
@@ -89,7 +89,26 @@ function VideoStage({ streamUrl, kind, poster, subtitleIndex }: { streamUrl: str
     <video key={reloadKey} ref={videoRef} src={streamUrl} poster={poster ?? undefined} playsInline preload="metadata" onError={() => { bindMedia(null); setMediaError("WebView 不支持该视频编码/音轨（如 MKV/HEVC/AC3）或流暂时中断"); }}>
       {subtitleIndex !== null && <SubtitleTrack index={subtitleIndex} />}
     </video>
-    {mediaError && <div className="stage-error" style={{ zIndex: 6 }}><AlertCircle size={24} /><strong>播放出错</strong><span>{mediaError}</span><div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}><button className="quiet-button" type="button" onClick={() => { setMediaError(null); setReloadKey((k) => k + 1); }}>重试加载</button>{isNativeBt() && streamUrl && <button className="quiet-button" type="button" onClick={() => void NativeTorrent.openStreamExternal({ url: streamUrl }).catch((err: unknown) => { setMediaError(err instanceof Error ? err.message : "缓冲不足，请稍后再试"); })}>用外部播放器打开</button>}</div></div>}
+    {mediaError && <div className="stage-error" style={{ zIndex: 6 }}><AlertCircle size={24} /><strong>播放出错</strong><span>{mediaError}</span><div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}><button className="quiet-button" type="button" onClick={() => { setMediaError(null); setReloadKey((k) => k + 1); }}>重试加载</button>{isNativeBt() && streamUrl && {isNativeBt() && (
+              <button
+                type="button"
+                onClick={() => {
+                  const url = (playback as any)?.streamUrl || (playback as any)?.url || '';
+                  const title = (playback as any)?.fileName || (playback as any)?.title || '磁映原生播放';
+                  if (!url) {
+                    alert('缓冲还未生成本地流地址，请稍候几秒再点');
+                    return;
+                  }
+                  openNativePlayer(url, title).catch((err: any) => {
+                    alert(err?.message || '启动内置播放器失败');
+                  });
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 hover:bg-emerald-500/30 transition"
+              >
+                内置硬解
+              </button>
+            )}
+            <button className="quiet-button" type="button" onClick={() => void NativeTorrent.openStreamExternal({ url: streamUrl }).catch((err: unknown) => { setMediaError(err instanceof Error ? err.message : "缓冲不足，请稍后再试"); })}>用外部播放器打开</button>}</div></div>}
   </div>;
 }
 
