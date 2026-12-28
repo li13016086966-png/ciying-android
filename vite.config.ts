@@ -8,6 +8,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      webtorrent: path.resolve(__dirname, "./node_modules/webtorrent/dist/webtorrent.min.js"),
     },
   },
   build: {
