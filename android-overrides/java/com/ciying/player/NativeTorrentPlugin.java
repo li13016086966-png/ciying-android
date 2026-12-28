@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import android.os.StatFs;
 import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
 import org.libtorrent4j.SettingsPack;
@@ -953,6 +954,7 @@ public class NativeTorrentPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("path", root.getAbsolutePath());
             ret.put("usedBytes", used);
+            ret.put("availableBytes", getAvailableStorageBytes());
             call.resolve(ret);
         } catch (Throwable t) {
             call.reject("获取存储信息失败: " + t.getMessage());
@@ -1340,5 +1342,44 @@ public class NativeTorrentPlugin extends Plugin {
         }
     }
     // === END CIYING_STAGE6_MULTITASK ===
+
+
+    // === CIYING_STAGE7_BIGTORRENT ===
+    private boolean isBitCometPaddingFile(String name) {
+        if (name == null || name.isEmpty()) return false;
+        String lower = name.toLowerCase(java.util.Locale.US);
+        return lower.contains("_____padding_file_")
+            || lower.contains(".____padding_file")
+            || lower.contains("__padding_file");
+    }
+
+    private void ignorePaddingFilesSafely(org.libtorrent4j.TorrentHandle th) {
+        if (th == null) return;
+        try {
+            if (!th.isValid()) return;
+            org.libtorrent4j.TorrentInfo ti = th.torrentFile();
+            if (ti == null) return;
+            int n = ti.numFiles();
+            if (n <= 0 || n > 2000) return;
+            org.libtorrent4j.FileStorage fs = ti.files();
+            for (int i = 0; i < n; i++) {
+                String path = fs.filePath(i);
+                if (isBitCometPaddingFile(path)) {
+                    try { th.filePriority(i, org.libtorrent4j.Priority.IGNORE); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private long getAvailableStorageBytes() {
+        try {
+            java.io.File root = getPersistentDownloadRoot();
+            StatFs stat = new StatFs(root.getAbsolutePath());
+            return stat.getAvailableBytes();
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+    // === END CIYING_STAGE7_BIGTORRENT ===
 
 }
