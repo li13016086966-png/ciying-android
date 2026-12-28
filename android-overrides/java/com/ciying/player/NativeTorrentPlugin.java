@@ -32,6 +32,13 @@ import java.io.RandomAccessFile;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Set;
+import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.ArrayList;
+import java.net.URL;
+import java.net.HttpURLConnection;
+import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.UUID;
@@ -56,10 +63,77 @@ public class NativeTorrentPlugin extends Plugin {
             "http://tracker.gbitt.info:80/announce",
             "https://tracker.lilithraws.org:443/announce"
     };
+
+    private volatile List<String> dynamicTrackers = new ArrayList<>();
+    private volatile boolean trackerFetchStarted = false;
+
+    private void startTrackerRefreshAsync() {
+        if (trackerFetchStarted) return;
+        trackerFetchStarted = true;
+        fetchExecutor.execute(() -> {
+            try {
+                URL url = new URL("https://cf.trackerslist.com/best.txt");
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                if (conn.getResponseCode() == 200) {
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                        List<String> fresh = new ArrayList<>();
+                        String line;
+                        while ((line = br.readLine()) != null && fresh.size() < 40) {
+                            String t = line.trim();
+                            if (t.startsWith("udp://") || t.startsWith("http://") || t.startsWith("https://")) {
+                                fresh.add(t);
+                            }
+                        }
+                        if (!fresh.isEmpty()) dynamicTrackers = fresh;
+                    }
+                }
+                conn.disconnect();
+            } catch (Exception ignored) { /* 离线或超时自动回退内置列表 */ }
+        });
+    }
+
+    private File metadataCacheFile(String magnet) {
+        String lower = magnet.toLowerCase(Locale.ROOT);
+        int idx = lower.indexOf("urn:btih:");
+        if (idx < 0) return null;
+        String rest = lower.substring(idx + 9);
+        int end = rest.indexOf('&');
+        String hash = (end >= 0 ? rest.substring(0, end) : rest).trim();
+        if (!hash.matches("[a-f0-9]{40}|[a-z2-7]{32}")) return null;
+        File dir = new File(getContext().getFilesDir(), "metadata_cache");
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, hash + ".torrent");
+    }
+
+    private byte[] readCachedMetadata(String magnet) {
+        File f = metadataCacheFile(magnet);
+        if (f == null || !f.exists() || f.length() <= 0 || f.length() > 10L * 1024L * 1024L) return null;
+        try (FileInputStream fis = new FileInputStream(f)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192]; int n;
+            while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } catch (Exception ignored) { return null; }
+    }
+
+    private void saveCachedMetadata(String magnet, byte[] data) {
+        if (data == null || data.length == 0 || data.length > 10L * 1024L * 1024L) return;
+        File f = metadataCacheFile(magnet);
+        if (f == null) return;
+        try (FileOutputStream fos = new FileOutputStream(f)) {
+            fos.write(data);
+        } catch (Exception ignored) {}
+    }
+
     private String enrichMagnet(String raw) {
         StringBuilder sb = new StringBuilder(raw);
         String lower = raw.toLowerCase(Locale.ROOT);
-        for (String tr : PUBLIC_TRACKERS) {
+        Set<String> all = new LinkedHashSet<>();
+        for (String tr : PUBLIC_TRACKERS) all.add(tr);
+        for (String tr : dynamicTrackers) all.add(tr);
+        for (String tr : all) {
             if (!lower.contains(tr.toLowerCase(Locale.ROOT))) {
                 sb.append("&tr=").append(Uri.encode(tr));
             }
@@ -67,7 +141,7 @@ public class NativeTorrentPlugin extends Plugin {
         return sb.toString();
     }
     private static final String DHT_BOOTSTRAP =
-            "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.aelitis.com:6881";
+            "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.aelitis.com:6881,dht.libtorrent.org:25401";
 
     private static final class StreamTarget {
         final File file;
@@ -128,6 +202,9 @@ public class NativeTorrentPlugin extends Plugin {
             sp.setString(settings_pack.string_types.dht_bootstrap_nodes.swigValue(), DHT_BOOTSTRAP);
             sp.setInteger(settings_pack.int_types.alert_queue_size.swigValue(), 1000);
             sp.setInteger(settings_pack.int_types.connections_limit.swigValue(), 250);
+            sp.setInteger(settings_pack.int_types.connection_speed.swigValue(), 60);
+            sp.setInteger(settings_pack.int_types.active_dht_limit.swigValue(), 160);
+            sp.setInteger(settings_pack.int_types.max_peerlist_size.swigValue(), 6000);
             // 5G 移动网络优化：双栈 IPv4/IPv6 + 协议加密 + 并发 HTTP/HTTPS/UDP Tracker
             sp.setString(settings_pack.string_types.listen_interfaces.swigValue(), "0.0.0.0:0,[::]:0");
             sp.setBoolean(settings_pack.bool_types.enable_outgoing_tcp.swigValue(), true);
@@ -407,7 +484,11 @@ public class NativeTorrentPlugin extends Plugin {
             try {
                 ensureHttpServer();
                 SessionManager sm = ensureSession();
-                byte[] metadata = sm.fetchMagnet(enrichMagnet(magnet), 120, saveDir);
+                byte[] metadata = readCachedMetadata(magnet);
+                if (metadata == null || metadata.length == 0) {
+                    metadata = sm.fetchMagnet(enrichMagnet(magnet), 120, saveDir);
+                    if (metadata != null && metadata.length > 0) saveCachedMetadata(magnet, metadata);
+                }
                 if (myGen != generation.get()) { deleteRecursive(saveDir); return; }
                 if (metadata == null || metadata.length == 0) {
                     currentPhase = "error";
