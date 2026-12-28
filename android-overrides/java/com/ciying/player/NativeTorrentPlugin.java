@@ -448,6 +448,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void startFromTorrent(PluginCall call) {
+        startBgService("正在读取种子并连接节点...");
         final String b64 = call.getString("base64");
         if (b64 == null || b64.trim().isEmpty()) { call.reject("Missing torrent data"); return; }
         final byte[] metadata;
@@ -475,6 +476,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void start(PluginCall call) {
+        startBgService("正在连接节点并解析磁力...");
         final String magnet = call.getString("magnet");
         if (magnet == null || magnet.trim().isEmpty()) { call.reject("Missing magnet"); return; }
         final int myGen = generation.incrementAndGet();
@@ -636,6 +638,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
+        stopBgService();
         generation.incrementAndGet(); stopInternal(); call.resolve();
     }
 
@@ -686,6 +689,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        stopBgService();
         saveDhtStateIfReady(session, true);
         generation.incrementAndGet(); stopInternal();
         if (httpServer != null) { try { httpServer.close(); } catch (IOException ignored) {} }
@@ -801,5 +805,31 @@ public class NativeTorrentPlugin extends Plugin {
         } catch (Throwable ignored) {}
     }
     // === END CIYING_STAGE1_DHT_STATE ===
+
+
+    // === CIYING_STAGE2_FGS ===
+    private long lastNotifUpdateAt = 0L;
+
+    private void startBgService(String text) {
+        try { TorrentForegroundService.start(getContext(), text); } catch (Throwable ignored) {}
+    }
+
+    private void stopBgService() {
+        try { TorrentForegroundService.stop(getContext()); } catch (Throwable ignored) {}
+    }
+
+    private void updateBgService(long speedBps, long dhtNodes, int peers) {
+        try {
+            long now = System.currentTimeMillis();
+            if (now - lastNotifUpdateAt < 3000L) return;
+            lastNotifUpdateAt = now;
+            String spd;
+            if (speedBps >= 1024 * 1024) spd = String.format(java.util.Locale.US, "%.1f MB/s", speedBps / (1024.0 * 1024.0));
+            else if (speedBps >= 1024) spd = String.format(java.util.Locale.US, "%.0f KB/s", speedBps / 1024.0);
+            else spd = speedBps + " B/s";
+            TorrentForegroundService.update(getContext(), spd + " · 节点 " + peers + " · DHT " + dhtNodes);
+        } catch (Throwable ignored) {}
+    }
+    // === END CIYING_STAGE2_FGS ===
 
 }
