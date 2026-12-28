@@ -50,7 +50,11 @@ public class NativeTorrentPlugin extends Plugin {
             "udp://tracker.openbittorrent.com:6969/announce",
             "udp://explodie.org:6969/announce",
             "https://tracker.tamersunion.org:443/announce",
-            "http://tracker.openbittorrent.com:80/announce"
+            "http://tracker.openbittorrent.com:80/announce",
+            "https://tracker.opentrackr.org:443/announce",
+            "https://tracker.gbitt.info:443/announce",
+            "http://tracker.gbitt.info:80/announce",
+            "https://tracker.lilithraws.org:443/announce"
     };
     private String enrichMagnet(String raw) {
         StringBuilder sb = new StringBuilder(raw);
@@ -123,7 +127,20 @@ public class NativeTorrentPlugin extends Plugin {
             sp.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), true);
             sp.setString(settings_pack.string_types.dht_bootstrap_nodes.swigValue(), DHT_BOOTSTRAP);
             sp.setInteger(settings_pack.int_types.alert_queue_size.swigValue(), 1000);
-            sp.setInteger(settings_pack.int_types.connections_limit.swigValue(), 200);
+            sp.setInteger(settings_pack.int_types.connections_limit.swigValue(), 250);
+            // 5G 移动网络优化：双栈 IPv4/IPv6 + 协议加密 + 并发 HTTP/HTTPS/UDP Tracker
+            sp.setString(settings_pack.string_types.listen_interfaces.swigValue(), "0.0.0.0:0,[::]:0");
+            sp.setBoolean(settings_pack.bool_types.enable_outgoing_tcp.swigValue(), true);
+            sp.setBoolean(settings_pack.bool_types.enable_outgoing_utp.swigValue(), true);
+            sp.setBoolean(settings_pack.bool_types.enable_incoming_tcp.swigValue(), true);
+            sp.setBoolean(settings_pack.bool_types.enable_incoming_utp.swigValue(), true);
+            sp.setBoolean(settings_pack.bool_types.prefer_udp_trackers.swigValue(), false);
+            sp.setBoolean(settings_pack.bool_types.announce_to_all_trackers.swigValue(), true);
+            sp.setBoolean(settings_pack.bool_types.announce_to_all_tiers.swigValue(), true);
+            sp.setBoolean(settings_pack.bool_types.prefer_rc4.swigValue(), true);
+            sp.setInteger(settings_pack.int_types.in_enc_policy.swigValue(), settings_pack.enc_policy.pe_enabled.swigValue());
+            sp.setInteger(settings_pack.int_types.out_enc_policy.swigValue(), settings_pack.enc_policy.pe_enabled.swigValue());
+            sp.setInteger(settings_pack.int_types.allowed_enc_level.swigValue(), settings_pack.enc_level.pe_both.swigValue());
             SessionManager sm = new SessionManager();
             sm.start(new SessionParams(sp));
             session = sm;
