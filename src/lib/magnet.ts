@@ -34,7 +34,7 @@ export function ensureTrackers(magnet: string): string {
     for (const tracker of WSS_TRACKERS) {
       if (!existing.includes(tracker.toLowerCase())) parsed.searchParams.append("tr", tracker);
     }
-    return parsed.toString();
+    return parsed.toString().replace(/xt=urn%3A(btih|btmh)%3A/gi, "xt=urn:$1:");
   } catch {
     return magnet;
   }

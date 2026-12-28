@@ -13,7 +13,7 @@ function handleIncomingUri(rawUri: string | null | undefined) {
   if (!trimmed.toLowerCase().startsWith("magnet:")) return;
   const normalized = normalizeMagnet(trimmed);
   if (normalized) {
-    void playSource({ kind: "magnet", uri: normalized });
+    void playSource(normalized);
   }
 }
 
