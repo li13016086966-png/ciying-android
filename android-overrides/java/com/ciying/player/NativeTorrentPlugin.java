@@ -481,7 +481,7 @@ public class NativeTorrentPlugin extends Plugin {
         if (magnet == null || magnet.trim().isEmpty()) { call.reject("Missing magnet"); return; }
         final int myGen = generation.incrementAndGet();
         stopInternal(); currentPhase = "metadata"; currentError = null;
-        final File saveDir = new File(getContext().getCacheDir(), "bt_" + System.currentTimeMillis() + "_" + myGen);
+        final File saveDir = new File(getPersistentDownloadRoot(), "bt_" + System.currentTimeMillis() + "_" + myGen);
         saveDir.mkdirs(); currentSaveDir = saveDir;
         fetchExecutor.execute(() -> {
             try {
