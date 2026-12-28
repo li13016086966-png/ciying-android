@@ -319,7 +319,7 @@ public class NativeTorrentPlugin extends Plugin {
                 if (th != null && th.isValid()) break;
                 Thread.sleep(100);
             }
-            if (th != null && th.isValid()) th.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+            if (th != null && th.isValid() && ti.files().numFiles() == 1) th.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
             currentInfo = ti; currentHandle = th;
             selectFileInternal(pickBestFileIndex(ti.files()), myGen);
             currentPhase = "live";
@@ -432,9 +432,21 @@ public class NativeTorrentPlugin extends Plugin {
             ret.put("downloadSpeed", st.downloadRate());
             ret.put("uploadSpeed", st.uploadRate());
             ret.put("numPeers", st.numPeers());
-            ret.put("downloaded", st.totalWantedDone());
-            ret.put("length", t != null ? t.length : st.totalWanted());
-            ret.put("progress", st.progress());
+            long fileDone = st.totalWantedDone();
+            long fileLen = t != null ? t.length : st.totalWanted();
+            double fileProg = st.progress();
+            if (t != null) {
+                try {
+                    long[] fp = th.fileProgress();
+                    if (fp != null && t.fileIndex >= 0 && t.fileIndex < fp.length) {
+                        fileDone = fp[t.fileIndex];
+                        fileProg = fileLen > 0 ? Math.min(1.0, (double) fileDone / (double) fileLen) : 0.0;
+                    }
+                } catch (Exception ignored) {}
+            }
+            ret.put("downloaded", fileDone);
+            ret.put("length", fileLen);
+            ret.put("progress", fileProg);
         } else {
             ret.put("downloadSpeed", 0); ret.put("uploadSpeed", 0); ret.put("numPeers", 0);
             ret.put("downloaded", 0); ret.put("length", t != null ? t.length : 0); ret.put("progress", 0);

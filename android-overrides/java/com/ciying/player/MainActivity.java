@@ -3,13 +3,20 @@ package com.ciying.player;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.Base64;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 
 public class MainActivity extends BridgeActivity {
+    private String pendingMagnet = null;
+    private String pendingTorrentB64 = null;
+    private String pendingTorrentName = null;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(NativeTorrentPlugin.class);
@@ -22,25 +29,61 @@ public class MainActivity extends BridgeActivity {
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         }
-        handleMagnetIntent(getIntent());
+        handleIncomingIntent(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleMagnetIntent(intent);
+        handleIncomingIntent(intent);
     }
 
-    private void handleMagnetIntent(Intent intent) {
+    private void dispatchPending() {
+        if (this.bridge == null || this.bridge.getWebView() == null) return;
+        final WebView wv = this.bridge.getWebView();
+        if (pendingMagnet != null) {
+            final String m = pendingMagnet;
+            String js = "window.__ciyingPendingMagnet = " + JSONObject.quote(m) + ";"
+                    + "window.dispatchEvent(new CustomEvent('ciying-magnet', { detail: " + JSONObject.quote(m) + " }));";
+            wv.post(() -> wv.evaluateJavascript(js, null));
+        }
+        if (pendingTorrentB64 != null) {
+            final String b64 = pendingTorrentB64;
+            final String name = pendingTorrentName != null ? pendingTorrentName : "imported.torrent";
+            String js = "window.__ciyingPendingTorrent = { base64: " + JSONObject.quote(b64) + ", name: " + JSONObject.quote(name) + " };"
+                    + "window.dispatchEvent(new CustomEvent('ciying-torrent', { detail: window.__ciyingPendingTorrent }));";
+            wv.post(() -> wv.evaluateJavascript(js, null));
+        }
+    }
+
+    private void handleIncomingIntent(Intent intent) {
         if (intent == null || intent.getData() == null) return;
         Uri data = intent.getData();
-        String uriString = data.toString();
-        if (!uriString.toLowerCase().startsWith("magnet:")) return;
-        if (this.bridge != null && this.bridge.getWebView() != null) {
-            String js = "window.dispatchEvent(new CustomEvent('ciying-magnet', { detail: "
-                    + JSONObject.quote(uriString) + " }));";
-            this.bridge.getWebView().post(() -> this.bridge.getWebView().evaluateJavascript(js, null));
+        String scheme = data.getScheme() != null ? data.getScheme().toLowerCase() : "";
+        if ("magnet".equals(scheme)) {
+            pendingMagnet = data.toString();
+            pendingTorrentB64 = null;
+            dispatchPending();
+            return;
+        }
+        if ("content".equals(scheme) || "file".equals(scheme)) {
+            try (InputStream is = getContentResolver().openInputStream(data)) {
+                if (is == null) return;
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                long total = 0;
+                while ((n = is.read(buf)) > 0) {
+                    total += n;
+                    if (total > 10L * 1024L * 1024L) return; // 超过 10MB 忽略异常文件
+                    bos.write(buf, 0, n);
+                }
+                pendingTorrentB64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+                pendingTorrentName = data.getLastPathSegment() != null ? data.getLastPathSegment() : "imported.torrent";
+                pendingMagnet = null;
+                dispatchPending();
+            } catch (Exception ignored) {}
         }
     }
 }
