@@ -81,3 +81,38 @@ export async function resumeNativeTask(): Promise<{ paused: boolean }> {
   }
   return (NativeTorrent as any).resumeTask();
 }
+
+
+export interface NativeTaskItem {
+  hash: string;
+  magnet: string;
+  title: string;
+  addedAt: number;
+  updatedAt: number;
+  active: boolean;
+  paused: boolean;
+  progress: number;
+  downloadSpeed: number;
+  numPeers: number;
+}
+
+export async function listNativeTasks(): Promise<NativeTaskItem[]> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).listTasks !== 'function') return [];
+  const res = await (NativeTorrent as any).listTasks();
+  return Array.isArray(res?.tasks) ? res.tasks : [];
+}
+
+export async function pauseNativeTaskByHash(hash: string): Promise<void> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).pauseTaskByHash !== 'function') return;
+  await (NativeTorrent as any).pauseTaskByHash({ hash });
+}
+
+export async function resumeNativeTaskByHash(hash: string): Promise<void> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).resumeTaskByHash !== 'function') return;
+  await (NativeTorrent as any).resumeTaskByHash({ hash });
+}
+
+export async function removeNativeTaskByHash(hash: string): Promise<void> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).removeTaskByHash !== 'function') return;
+  await (NativeTorrent as any).removeTaskByHash({ hash });
+}

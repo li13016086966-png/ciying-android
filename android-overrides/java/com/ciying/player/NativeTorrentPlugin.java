@@ -16,6 +16,10 @@ import org.libtorrent4j.Priority;
 import java.lang.reflect.Constructor;
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
 import org.libtorrent4j.SettingsPack;
@@ -480,6 +484,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void start(PluginCall call) {
+        try { recordTaskEntry(call.getString("magnet", ""), call.getString("title", "")); } catch (Throwable ignored) {}
         markTaskStarted();
         applySavedNetworkSettingsInternal();
         startBgService("正在连接节点并解析磁力...");
@@ -1121,5 +1126,219 @@ public class NativeTorrentPlugin extends Plugin {
         }
     }
     // === END CIYING_STAGE5_SETTINGS_DIAG ===
+
+
+    // === CIYING_STAGE6_MULTITASK ===
+    private final Map<String, org.libtorrent4j.TorrentHandle> taskHandles = new ConcurrentHashMap<>();
+
+    private File getTasksJsonFile() {
+        return new File(getContext().getFilesDir(), "tasks.json");
+    }
+
+    private JSONArray loadTasksJson() {
+        try {
+            File f = getTasksJsonFile();
+            if (!f.exists() || f.length() == 0) return new JSONArray();
+            byte[] buf = new byte[(int) f.length()];
+            try (FileInputStream fis = new FileInputStream(f)) {
+                int off = 0, r;
+                while (off < buf.length && (r = fis.read(buf, off, buf.length - off)) > 0) off += r;
+            }
+            String s = new String(buf, StandardCharsets.UTF_8);
+            return new JSONArray(s);
+        } catch (Throwable ignored) {
+            return new JSONArray();
+        }
+    }
+
+    private synchronized void saveTasksJson(JSONArray arr) {
+        try {
+            File out = getTasksJsonFile();
+            File tmp = new File(out.getParentFile(), "tasks.json.tmp");
+            byte[] bytes = arr.toString().getBytes(StandardCharsets.UTF_8);
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            if (!tmp.renameTo(out)) {
+                out.delete();
+                tmp.renameTo(out);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private synchronized void recordTaskEntry(String magnet, String title) {
+        try {
+            if (magnet == null || magnet.trim().isEmpty()) return;
+            String hash = extractInfoHashHex(magnet);
+            if (hash == null || hash.isEmpty()) return;
+            JSONArray arr = loadTasksJson();
+            JSONArray next = new JSONArray();
+            boolean updated = false;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                if (hash.equalsIgnoreCase(o.optString("hash", ""))) {
+                    o.put("magnet", magnet);
+                    if (title != null && !title.isEmpty()) o.put("title", title);
+                    o.put("updatedAt", System.currentTimeMillis());
+                    next.put(o);
+                    updated = true;
+                } else {
+                    next.put(o);
+                }
+            }
+            if (!updated) {
+                JSONObject item = new JSONObject();
+                item.put("hash", hash);
+                item.put("magnet", magnet);
+                item.put("title", (title != null && !title.isEmpty()) ? title : ("磁力 " + hash.substring(0, Math.min(8, hash.length()))));
+                item.put("addedAt", System.currentTimeMillis());
+                item.put("updatedAt", System.currentTimeMillis());
+                next.put(item);
+            }
+            saveTasksJson(next);
+        } catch (Throwable ignored) {}
+    }
+
+    private String extractInfoHashHex(String magnet) {
+        if (magnet == null) return "";
+        String lower = magnet.toLowerCase(Locale.US);
+        int idx = lower.indexOf("xt=urn:btih:");
+        if (idx < 0) return "";
+        String rest = lower.substring(idx + "xt=urn:btih:".length());
+        int amp = rest.indexOf('&');
+        if (amp > 0) rest = rest.substring(0, amp);
+        return rest.trim();
+    }
+
+    private void trackActiveHandleIfAny() {
+        try {
+            org.libtorrent4j.TorrentHandle th = currentHandle;
+            if (th != null && th.isValid()) {
+                String h = th.infoHash().toHex().toLowerCase(Locale.US);
+                if (!h.isEmpty()) taskHandles.put(h, th);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @PluginMethod
+    public void listTasks(PluginCall call) {
+        trackActiveHandleIfAny();
+        try {
+            JSONArray saved = loadTasksJson();
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < saved.length(); i++) {
+                JSONObject base = saved.optJSONObject(i);
+                if (base == null) continue;
+                String h = base.optString("hash", "").toLowerCase(Locale.US);
+                JSONObject item = new JSONObject();
+                item.put("hash", h);
+                item.put("magnet", base.optString("magnet", ""));
+                item.put("title", base.optString("title", h));
+                item.put("addedAt", base.optLong("addedAt", 0L));
+                item.put("updatedAt", base.optLong("updatedAt", 0L));
+                item.put("active", false);
+                item.put("paused", false);
+                item.put("progress", 0.0);
+                item.put("downloadSpeed", 0L);
+                item.put("numPeers", 0);
+
+                org.libtorrent4j.TorrentHandle th = taskHandles.get(h);
+                if (th != null && th.isValid()) {
+                    try {
+                        org.libtorrent4j.TorrentStatus st = th.status();
+                        item.put("active", true);
+                        item.put("progress", st.progress());
+                        item.put("downloadSpeed", st.downloadPayloadRate());
+                        item.put("numPeers", st.numPeers());
+                        String nm = st.name();
+                        if (nm != null && !nm.isEmpty()) item.put("title", nm);
+                        try {
+                            Object flags = st.getClass().getMethod("flags").invoke(st);
+                            item.put("paused", flags != null && flags.toString().toLowerCase(Locale.US).contains("paused"));
+                        } catch (Throwable ignored) {}
+                    } catch (Throwable ignored) {}
+                }
+                out.put(item);
+            }
+            JSObject ret = new JSObject();
+            ret.put("tasks", out);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            call.reject("读取任务列表失败: " + t.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void pauseTaskByHash(PluginCall call) {
+        trackActiveHandleIfAny();
+        String hash = call.getString("hash", "").toLowerCase(Locale.US).trim();
+        org.libtorrent4j.TorrentHandle th = hash.isEmpty() ? currentHandle : taskHandles.get(hash);
+        if (th == null || !th.isValid()) {
+            call.reject("任务未在运行中");
+            return;
+        }
+        try {
+            th.pause();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("paused", true);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            call.reject("暂停任务失败: " + t.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void resumeTaskByHash(PluginCall call) {
+        trackActiveHandleIfAny();
+        String hash = call.getString("hash", "").toLowerCase(Locale.US).trim();
+        org.libtorrent4j.TorrentHandle th = hash.isEmpty() ? currentHandle : taskHandles.get(hash);
+        if (th == null || !th.isValid()) {
+            call.reject("任务未在活跃队列中，请直接从列表重新打开该磁力");
+            return;
+        }
+        try {
+            th.resume();
+            try { th.forceReannounce(); } catch (Throwable ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("paused", false);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            call.reject("继续任务失败: " + t.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void removeTaskByHash(PluginCall call) {
+        String hash = call.getString("hash", "").toLowerCase(Locale.US).trim();
+        if (hash.isEmpty()) {
+            call.reject("缺少任务 hash");
+            return;
+        }
+        try {
+            org.libtorrent4j.TorrentHandle th = taskHandles.remove(hash);
+            if (th != null && th.isValid()) {
+                try { th.pause(); } catch (Throwable ignored) {}
+            }
+            JSONArray saved = loadTasksJson();
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < saved.length(); i++) {
+                JSONObject o = saved.optJSONObject(i);
+                if (o != null && !hash.equalsIgnoreCase(o.optString("hash", ""))) {
+                    next.put(o);
+                }
+            }
+            saveTasksJson(next);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            call.reject("移除任务失败: " + t.getMessage());
+        }
+    }
+    // === END CIYING_STAGE6_MULTITASK ===
 
 }
