@@ -1,3 +1,4 @@
+import { isNativeBt } from "@/lib/torrent/native";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -310,6 +311,25 @@ function HistoryView() {
 
 export function Shell() {
   const tab = useAppStore((state) => state.tab);
+  useEffect(() => {
+    const win = window as { __ciyingPendingMagnet?: string; __ciyingPendingTorrent?: { base64?: string; name?: string } };
+    if (win.__ciyingPendingMagnet) {
+      const m = win.__ciyingPendingMagnet;
+      delete win.__ciyingPendingMagnet;
+      const fixed = normalizeMagnet(m);
+      if (fixed) void playSource(fixed);
+    }
+    if (win.__ciyingPendingTorrent?.base64) {
+      const t = win.__ciyingPendingTorrent;
+      delete win.__ciyingPendingTorrent;
+      try {
+        const bin = atob(t.base64!);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        void playSource(bytes, { name: t.name || "imported.torrent" });
+      } catch { /* ignore */ }
+    }
+  }, []);
   const playback = useAppStore((state) => state.playback);
   const setTab = useAppStore((state) => state.setTab);
   const [hydrated, setHydrated] = useState(false);
@@ -324,15 +344,15 @@ export function Shell() {
         <Brand />
         <NavItems />
         <div className="sidebar-bottom">
-          <div className="sidebar-status"><span className="status-light" /> 浏览器串流就绪</div>
-          <div className="sidebar-version">CIYING · WEB PLAYER</div>
+          <div className="sidebar-status"><span className="status-light" /> {isNativeBt() ? "原生 BT 引擎就绪" : "浏览器串流就绪"}</div>
+          <div className="sidebar-version">{isNativeBt() ? "CIYING · NATIVE BT" : "CIYING · WEB PLAYER"}</div>
         </div>
       </aside>
       <div className="main-column">
         <header className="topbar">
           <div className="topbar-mobile-brand"><Brand /></div>
           <div className="breadcrumb"><span>磁映</span><span className="breadcrumb-slash">/</span><strong>{NAV.find((item) => item.id === tab)?.label ?? "片库"}</strong></div>
-          <div className="topbar-right"><span className="topbar-tag"><span /> WEBRTC P2P</span><div className="topbar-divider" /><button type="button" className="topbar-help" onClick={() => setTab("library")}><Info size={16} /><span>使用说明</span></button></div>
+          <div className="topbar-right"><span className="topbar-tag"><span /> {isNativeBt() ? "TCP/UDP · DHT" : "WEBRTC P2P"}</span><div className="topbar-divider" /><button type="button" className="topbar-help" onClick={() => setTab("library")}><Info size={16} /><span>使用说明</span></button></div>
         </header>
         <main className="main-content" key={tab}>
           {!hydrated ? <div className="loading-state"><LoaderCircle className="spin" size={20} /> 正在载入本地记录…</div> : tab === "library" ? <LibraryView /> : tab === "player" ? <Player /> : <HistoryView />}

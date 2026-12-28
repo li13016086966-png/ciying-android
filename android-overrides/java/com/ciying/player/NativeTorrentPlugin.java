@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.util.Base64;
 import android.util.Log;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -534,14 +535,24 @@ public class NativeTorrentPlugin extends Plugin {
     public void openStreamExternal(PluginCall call) {
         String url = call.getString("url");
         String mime = call.getString("mime", "video/*");
-        if (url == null || url.trim().isEmpty()) { call.reject("Missing URL"); return; }
+        StreamTarget t = currentTarget;
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(Uri.parse(url), mime);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (t != null && t.file != null && t.file.exists() && t.file.length() > 0) {
+                Uri contentUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", t.file);
+                intent.setDataAndType(contentUri, mimeTypeFor(t.file.getName()));
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            } else if (url != null && !url.trim().isEmpty()) {
+                intent.setDataAndType(Uri.parse(url), mime);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            } else {
+                call.reject("没有可播放的文件或串流地址"); return;
+            }
             getContext().startActivity(Intent.createChooser(intent, "选择外部播放器（推荐 VLC / MX Player）"));
             call.resolve();
-        } catch (Exception ex) { call.reject("未找到外部播放器"); }
+        } catch (Exception ex) {
+            call.reject("无法唤起外部播放器：" + (ex.getMessage() != null ? ex.getMessage() : "未找到应用"));
+        }
     }
 
     @Override

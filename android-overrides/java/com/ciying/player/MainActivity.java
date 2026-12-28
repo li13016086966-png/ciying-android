@@ -79,7 +79,11 @@ public class MainActivity extends BridgeActivity {
                     if (total > 10L * 1024L * 1024L) return; // 超过 10MB 忽略异常文件
                     bos.write(buf, 0, n);
                 }
-                pendingTorrentB64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+                byte[] rawBytes = bos.toByteArray();
+                String seg = data.getLastPathSegment() != null ? data.getLastPathSegment().toLowerCase() : "";
+                boolean isLikelyTorrent = seg.endsWith(".torrent") || (rawBytes.length > 12 && rawBytes[0] == 'd' && new String(rawBytes, 0, Math.min(rawBytes.length, 256)).contains("info"));
+                if (!isLikelyTorrent) return;
+                pendingTorrentB64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP);
                 pendingTorrentName = data.getLastPathSegment() != null ? data.getLastPathSegment() : "imported.torrent";
                 pendingMagnet = null;
                 dispatchPending();
