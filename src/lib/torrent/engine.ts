@@ -116,6 +116,10 @@ function publish() {
   if (!torrent) return;
 
   if (!torrent.ready || !torrent.files?.length) {
+    if (Date.now() - slot.startedAt > 30000) {
+      fail(slot.gen, "连接超时：未找到可用的 WebRTC 节点或 Web Seed（普通 TCP/UDP 磁力链无法在 WebView 内直接连接）。");
+      return;
+    }
     useAppStore.getState().patchPlayback({
       phase: "metadata",
       downloadSpeed: torrent.downloadSpeed || 0,
@@ -238,7 +242,7 @@ async function bootServiceWorker(): Promise<ServiceWorkerRegistration> {
       scope: serviceWorkerScope(),
       updateViaCache: "none",
     });
-    const reg = await navigator.serviceWorker.ready;
+    const reg = await Promise.race([navigator.serviceWorker.ready, new Promise<never>((_, rej) => window.setTimeout(() => rej(new Error("本地播放服务启动超时，请重试")), 6000))]);
     if (!navigator.serviceWorker.controller) {
       await Promise.race([
         controlled,
@@ -395,7 +399,7 @@ export async function stopPlayback() {
   useAppStore.getState().setPlayback(null);
   if (client && torrent) {
     try {
-      await client.remove(torrent, { destroyStore: true });
+      void Promise.resolve(client.remove(torrent, { destroyStore: true })).catch(() => undefined);
     } catch {
       /* already removed */
     }

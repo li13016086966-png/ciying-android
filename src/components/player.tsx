@@ -17,6 +17,7 @@ import {
   Radio,
   RotateCcw,
   RotateCw,
+  ShieldCheck,
   Signal,
   Square,
   Volume2,
@@ -159,14 +160,14 @@ export function Player() {
           <div className="player-title-line"><h1>{playback.name}</h1><StatusPill phase={playback.phase} /></div>
           <div className="player-subtitle">{selected?.name ?? "正在读取媒体文件"}</div>
         </div>
-        <button className="icon-button stop-button" type="button" disabled={stopBusy} aria-label="停止播放" onClick={async () => { setStopBusy(true); await stopPlayback(); setStopBusy(false); }}><Square size={14} fill="currentColor" /> 停止</button>
+        <button className="icon-button stop-button" type="button" disabled={stopBusy} aria-label="停止播放" onClick={() => { setStopBusy(true); void stopPlayback(); setTab("library"); setStopBusy(false); }}><Square size={14} fill="currentColor" /> 停止</button>
       </div>
 
       <section className="player-layout">
         <div className="player-main-column">
           <div className="player-stage">
             <VideoStage streamUrl={playback.streamUrl} kind={playback.kind} poster={playback.poster} subtitleIndex={subtitleIndex} />
-            {isLoading && <div className="stage-loading"><LoaderCircle className="spin" size={21} /><strong>{playback.phase === "metadata" ? "正在寻找种子文件" : "正在启动串流"}</strong><span>连接建立后会自动列出媒体文件</span></div>}
+            {isLoading && <div className="stage-loading"><LoaderCircle className="spin" size={21} /><strong>{playback.phase === "metadata" ? "正在寻找种子文件" : "正在启动串流"}</strong><span>连接建立后会自动列出媒体文件</span><button className="quiet-button" type="button" style={{ marginTop: 12 }} onClick={() => { void stopPlayback(); setTab("library"); }}>取消并返回</button></div>}
             {playback.phase === "error" && <div className="stage-error"><AlertCircle size={24} /><strong>暂时无法连接</strong><span>{playback.error}</span><button className="quiet-button" type="button" onClick={() => setTab("library")}>重新添加链接</button></div>}
             {playback.phase === "live" && playback.kind === "other" && <div className="stage-error"><FileVideo size={24} /><strong>没有可直接播放的媒体文件</strong><span>这个种子可能只包含压缩包、文档或其他格式。请尝试包含 MP4、WebM、MP3 等媒体文件的种子。</span></div>}
             {playback.phase === "live" && playback.kind !== "other" && <div className="stage-live-label"><span /> LIVE STREAM</div>}

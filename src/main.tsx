@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import { App as CapApp } from "@capacitor/app";
 import { Shell } from "@/components/shell";
 import { normalizeMagnet } from "@/lib/magnet";
-import { playSource } from "@/lib/torrent/engine";
+import { playSource, stopPlayback } from "@/lib/torrent/engine";
+import { useAppStore } from "@/lib/torrent/store";
 import "./styles.css";
 
 function handleIncomingUri(rawUri: string | null | undefined) {
@@ -28,6 +29,16 @@ void CapApp.addListener("appUrlOpen", ({ url }) => {
 
 void CapApp.getLaunchUrl().then((res) => {
   if (res?.url) handleIncomingUri(res.url);
+});
+
+void CapApp.addListener("backButton", () => {
+  const st = useAppStore.getState();
+  if (st.tab === "player" || st.playback) {
+    void stopPlayback();
+    st.setTab("library");
+  } else {
+    void CapApp.exitApp();
+  }
 });
 
 const rootEl = document.getElementById("root");
