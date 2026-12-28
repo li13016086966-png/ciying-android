@@ -64,6 +64,9 @@ function SubtitleTrack({ index }: { index: number | null }) {
 function VideoStage({ streamUrl, kind, poster, subtitleIndex }: { streamUrl: string | null; kind: string | null; poster: string | null; subtitleIndex: number | null }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => { setMediaError(null); }, [streamUrl]);
   useEffect(() => {
     const media = kind === "audio" ? audioRef.current : kind === "video" ? videoRef.current : null;
     bindMedia(media);
@@ -80,12 +83,13 @@ function VideoStage({ streamUrl, kind, poster, subtitleIndex }: { streamUrl: str
   if (kind === "audio") return <div className="audio-stage">
     <div className="audio-art">{poster ? <img src={poster} alt="" /> : <Headphones size={46} strokeWidth={1.2} />}</div>
     <div className="audio-stage-copy"><span>NOW PLAYING</span><strong>音频串流</strong><small>使用下方控制栏播放与调整进度</small></div>
-    <audio ref={audioRef} src={streamUrl} preload="metadata" onError={() => bindMedia(null)} />
+    <audio key={reloadKey} ref={audioRef} src={streamUrl} preload="metadata" onError={() => { bindMedia(null); setMediaError("音频解码失败或流暂时中断"); }} />
   </div>;
   return <div className="video-stage">
-    <video ref={videoRef} src={streamUrl} poster={poster ?? undefined} playsInline preload="metadata" onError={() => bindMedia(null)}>
+    <video key={reloadKey} ref={videoRef} src={streamUrl} poster={poster ?? undefined} playsInline preload="metadata" onError={() => { bindMedia(null); setMediaError("WebView 不支持该视频编码/音轨（如 MKV/HEVC/AC3）或流暂时中断"); }}>
       {subtitleIndex !== null && <SubtitleTrack index={subtitleIndex} />}
     </video>
+    {mediaError && <div className="stage-error" style={{ zIndex: 6 }}><AlertCircle size={24} /><strong>播放出错</strong><span>{mediaError}</span><div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}><button className="quiet-button" type="button" onClick={() => { setMediaError(null); setReloadKey((k) => k + 1); }}>重试加载</button>{isNativeBt() && streamUrl && <button className="quiet-button" type="button" onClick={() => void NativeTorrent.openStreamExternal({ url: streamUrl })}>用外部播放器打开</button>}</div></div>}
   </div>;
 }
 

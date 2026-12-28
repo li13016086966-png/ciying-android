@@ -94,15 +94,15 @@ function selectOnly(index: number) {
   slot.fileIndex = index;
 }
 
-function noticeFor(phase: Playback["phase"], progress: number, speed: number): string | null {
+function noticeFor(phase: Playback["phase"], progress: number, speed: number, nativeMode = false): string | null {
   const elapsed = Date.now() - slot.startedAt;
   if (phase === "metadata" && elapsed > 18000) {
-    return "还没有影片信息。浏览器只能连接 WebRTC 节点，或读取链接里的 Web Seed。";
+    return nativeMode ? "正在继续搜索 DHT/UDP 节点，若长期无响应可能是死链或网络限制。" : "还没有影片信息。浏览器只能连接 WebRTC 节点，或读取链接里的 Web Seed。";
   }
   if (phase === "live" && progress < 0.005 && speed < 1500) {
     if (!slot.stallAt) slot.stallAt = Date.now();
     if (Date.now() - slot.stallAt > 12000) {
-      return "几乎没有数据进来。这条链接可能没有网页节点，也没有可用的 Web Seed。";
+      return nativeMode ? "当前下载速度很低，正在等待更多 TCP/UDP 节点响应；若一直卡住可尝试用其他 BT 工具打开。" : "几乎没有数据进来。这条链接可能没有网页节点，也没有可用的 Web Seed。";
     }
   } else {
     slot.stallAt = 0;
@@ -347,7 +347,7 @@ async function startNativeMagnet(gen: number, magnet: string, hint: PlayHint) {
           name: st.name || hint.name || "原生 BT 播放",
           phase: "live",
           error: null,
-          notice: null,
+          notice: noticeFor("live", st.progress ?? (length ? downloaded / length : 0), speed, true),
           downloadSpeed: speed,
           uploadSpeed: st.uploadSpeed ?? 0,
           numPeers: st.numPeers ?? 0,
@@ -377,6 +377,7 @@ async function startNativeMagnet(gen: number, magnet: string, hint: PlayHint) {
           phase: "metadata",
           downloadSpeed: st.downloadSpeed ?? 0,
           numPeers: st.numPeers ?? 0,
+          notice: noticeFor("metadata", 0, st.downloadSpeed ?? 0, true) ?? "正在通过原生 BT 引擎 (TCP/UDP/DHT) 寻找节点...",
         });
       }
     } catch {
@@ -472,7 +473,7 @@ export function focusFile(index: number) {
 }
 
 export async function loadSubtitle(index: number): Promise<{ url: string; label: string; lang: string }> {
-  if (isNativeBt()) {
+  if (isNativeBt() && !slot.torrent) {
     const res = await NativeTorrent.readSubtitle({ index });
     const vtt = /\.vtt$/i.test(res.name) ? res.text : srtToVtt(res.text);
     return { url: URL.createObjectURL(new Blob([vtt], { type: "text/vtt" })), label: subLabel(res.name), lang: subLang(res.name) };

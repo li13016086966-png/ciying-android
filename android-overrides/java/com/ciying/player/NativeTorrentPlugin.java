@@ -403,6 +403,7 @@ public class NativeTorrentPlugin extends Plugin {
             try {
                 final int subGen = generation.get();
                 TorrentInfo ti = currentInfo; TorrentHandle th = currentHandle; File dir = currentSaveDir;
+                if (ti == null || th == null || dir == null || !th.isValid() || subGen != generation.get()) { call.reject("已取消"); return; }
                 FileStorage fs = ti.files();
                 if (index < 0 || index >= fs.numFiles()) { call.reject("字幕索引无效"); return; }
                 long subSize = fs.fileSize(index);
@@ -436,7 +437,9 @@ public class NativeTorrentPlugin extends Plugin {
                 }
                 JSObject ret = new JSObject();
                 ret.put("name", fs.fileName(index));
-                ret.put("text", bos.toString(StandardCharsets.UTF_8.name()));
+                String text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                if (text.indexOf('\uFFFD') >= 0) { try { text = new String(bos.toByteArray(), "GB18030"); } catch (Exception ignored) {} }
+                ret.put("text", text);
                 call.resolve(ret);
             } catch (Exception ex) { call.reject("读取字幕失败"); }
         });
