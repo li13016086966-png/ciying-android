@@ -1,3 +1,4 @@
+import { NativeToolbox } from './components/NativeToolbox';
 if (typeof (Uint8Array.prototype as { toBase64?: () => string }).toBase64 !== "function") {
   (Uint8Array.prototype as { toBase64?: () => string }).toBase64 = function (this: Uint8Array) {
     let bin = "";
@@ -74,7 +75,7 @@ const rootEl = document.getElementById("root");
 if (rootEl) {
   createRoot(rootEl).render(
     <StrictMode>
-      <Shell />
+      <><Shell /><NativeToolbox /></>
     </StrictMode>,
   );
 }

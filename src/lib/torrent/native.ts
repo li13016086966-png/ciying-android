@@ -116,3 +116,22 @@ export async function removeNativeTaskByHash(hash: string): Promise<void> {
   if (!NativeTorrent || typeof (NativeTorrent as any).removeTaskByHash !== 'function') return;
   await (NativeTorrent as any).removeTaskByHash({ hash });
 }
+
+
+export interface StorageStats {
+  path: string;
+  usedBytes: number;
+  availableBytes?: number;
+}
+
+export async function getStorageStats(): Promise<StorageStats> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).getStorageStats !== 'function') {
+    return { path: '', usedBytes: 0, availableBytes: -1 };
+  }
+  return (NativeTorrent as any).getStorageStats();
+}
+
+export async function clearDownloads(): Promise<void> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).clearDownloads !== 'function') return;
+  await (NativeTorrent as any).clearDownloads();
+}
