@@ -297,23 +297,39 @@ export interface PlayHint {
 }
 
 
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
 let nativeTimer: number | null = null;
+let nativeActive = false;
 let nativePollBusy = false;
 let nativeFilesCache: MediaFile[] = [];
-function stopNativePoll() { nativePollBusy = false;
+function stopNativePoll() { nativePollBusy = false; nativeActive = false;
   if (nativeTimer !== null) {
     window.clearInterval(nativeTimer);
     nativeTimer = null;
   }
 }
 
-async function startNativeMagnet(gen: number, magnet: string, hint: PlayHint) {
+async function startNativeSource(gen: number, source: string | Uint8Array, hint: PlayHint) {
   stopNativePoll();
   nativeFilesCache = [];
   if (slot.client) { void dropCurrent(slot.client); }
   useAppStore.getState().patchPlayback({ phase: "metadata", notice: "正在通过原生 BT 引擎 (TCP/UDP/DHT) 寻找节点..." });
   try {
-    await NativeTorrent.start({ magnet });
+    nativeActive = true;
+    if (typeof source === "string") {
+      await NativeTorrent.start({ magnet: source });
+    } else {
+      await NativeTorrent.startFromTorrent({ base64: uint8ToBase64(source), name: hint.name });
+    }
   } catch (err) {
     fail(gen, humanize(err));
     return;
@@ -366,7 +382,7 @@ async function startNativeMagnet(gen: number, magnet: string, hint: PlayHint) {
           useAppStore.getState().remember({
             infoHash,
             name: st.name || hint.name || "原生 BT 播放",
-            magnet,
+            magnet: typeof source === "string" ? source : "",
             poster: hint.poster ?? null,
             kind: chosen?.kind === "audio" ? "audio" : chosen?.kind === "video" ? "video" : "other",
             playedAt: Date.now(),
@@ -422,8 +438,8 @@ export async function playSource(source: string | Uint8Array, hint: PlayHint = {
   });
   useAppStore.getState().setTab("player");
 
-  if (isNativeBt() && typeof source === "string" && /^magnet:/i.test(source)) {
-    await startNativeMagnet(gen, source, hint);
+  if (isNativeBt() && ((typeof source === "string" && /^magnet:/i.test(source)) || source instanceof Uint8Array)) {
+    await startNativeSource(gen, source, hint);
     return;
   }
   if (isNativeBt()) { stopNativePoll(); nativeFilesCache = []; void NativeTorrent.stop().catch(() => undefined); }
@@ -465,7 +481,7 @@ export async function playSource(source: string | Uint8Array, hint: PlayHint = {
 }
 
 export function focusFile(index: number) {
-  if (isNativeBt()) { const target = nativeFilesCache.find((f) => f.index === index); if (target) useAppStore.getState().patchPlayback({ fileIndex: index, kind: target.kind, streamUrl: null }); void NativeTorrent.selectFile({ index }); return; }
+  if (isNativeBt() && nativeActive) { const target = nativeFilesCache.find((f) => f.index === index); if (target) useAppStore.getState().patchPlayback({ fileIndex: index, kind: target.kind }); void NativeTorrent.selectFile({ index }).then(() => NativeTorrent.getStatus({ includeFiles: false })).then((st) => { if (st.streamUrl) useAppStore.getState().patchPlayback({ streamUrl: st.streamUrl, fileIndex: st.fileIndex ?? index }); }).catch(() => undefined); return; }
   const torrent = slot.torrent;
   if (!torrent?.files?.[index]) return;
   selectOnly(index);
@@ -473,7 +489,7 @@ export function focusFile(index: number) {
 }
 
 export async function loadSubtitle(index: number): Promise<{ url: string; label: string; lang: string }> {
-  if (isNativeBt() && !slot.torrent) {
+  if (isNativeBt() && nativeActive) {
     const res = await NativeTorrent.readSubtitle({ index });
     const vtt = /\.vtt$/i.test(res.name) ? res.text : srtToVtt(res.text);
     return { url: URL.createObjectURL(new Blob([vtt], { type: "text/vtt" })), label: subLabel(res.name), lang: subLang(res.name) };

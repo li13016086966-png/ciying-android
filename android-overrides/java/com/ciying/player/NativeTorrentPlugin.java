@@ -2,6 +2,7 @@ package com.ciying.player;
 
 import android.content.Intent;
 import android.net.Uri;
+import android.util.Base64;
 import android.util.Log;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -299,6 +300,61 @@ public class NativeTorrentPlugin extends Plugin {
                 token, ti.pieceLength(), fs.fileOffset(index), th);
         currentTarget = target;
         currentStreamUrl = "http://127.0.0.1:" + httpPort + "/" + token + "/stream";
+    }
+
+
+    private void runWithMetadata(byte[] metadata, File saveDir, int myGen) {
+        try {
+            SessionManager sm = ensureSession();
+            TorrentInfo ti = new TorrentInfo(metadata);
+            sm.download(ti, saveDir);
+            if (myGen != generation.get()) {
+                try { TorrentHandle stale = sm.find(ti.infoHash()); if (stale != null && stale.isValid()) sm.remove(stale); } catch (Exception ignored) {}
+                deleteRecursive(saveDir);
+                return;
+            }
+            TorrentHandle th = null;
+            for (int r = 0; r < 15 && myGen == generation.get(); r++) {
+                th = sm.find(ti.infoHash());
+                if (th != null && th.isValid()) break;
+                Thread.sleep(100);
+            }
+            if (th != null && th.isValid()) th.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+            currentInfo = ti; currentHandle = th;
+            selectFileInternal(pickBestFileIndex(ti.files()), myGen);
+            currentPhase = "live";
+        } catch (Exception ex) {
+            if (myGen != generation.get()) return;
+            currentPhase = "error";
+            currentError = "原生 BT 引擎错误：" + (ex.getMessage() != null ? ex.getMessage() : "未知错误");
+        }
+    }
+
+    @PluginMethod
+    public void startFromTorrent(PluginCall call) {
+        final String b64 = call.getString("base64");
+        if (b64 == null || b64.trim().isEmpty()) { call.reject("Missing torrent data"); return; }
+        final byte[] metadata;
+        try {
+            metadata = Base64.decode(b64, Base64.DEFAULT);
+        } catch (Exception ex) {
+            call.reject("种子文件解码失败"); return;
+        }
+        final int myGen = generation.incrementAndGet();
+        stopInternal(); currentPhase = "metadata"; currentError = null;
+        final File saveDir = new File(getContext().getCacheDir(), "bt_" + System.currentTimeMillis() + "_" + myGen);
+        saveDir.mkdirs(); currentSaveDir = saveDir;
+        fetchExecutor.execute(() -> {
+            try {
+                ensureHttpServer();
+                runWithMetadata(metadata, saveDir, myGen);
+            } catch (Exception ex) {
+                if (myGen != generation.get()) return;
+                currentPhase = "error";
+                currentError = "原生 BT 引擎错误：" + (ex.getMessage() != null ? ex.getMessage() : "未知错误");
+            }
+        });
+        JSObject ret = new JSObject(); ret.put("started", true); call.resolve(ret);
     }
 
     @PluginMethod

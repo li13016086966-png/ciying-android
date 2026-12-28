@@ -43,10 +43,8 @@ npm run cap:open
 
 ---
 
-## 重要说明（WebTorrent 协议限制）
+## 双引擎架构说明
 
-本方案将 PWA 封装为原生 Android APK（Capacitor + Android System WebView），因此内部串流核心仍为 **WebTorrent over WebRTC**：
-
-- 支持带有 WebRTC/WebTorrent 节点的种子，以及提供可访问 **Web Seed** 的种子。
-- **无法**像桌面 qBittorrent / Transmission 或原生 `libtorrent` Android 应用那样直接连接普通 BitTorrent TCP/UDP 节点。
-- 如果你的核心需求是**播放全网任意普通磁力链接（TCP/UDP DHT）**，后续需要将底层下载引擎替换为原生 `libtorrent`（例如 `libtorrent4j`）并配合原生 ExoPlayer/Media3 播放器（或通过本地 HTTP 服务代理给 WebView）。
+- **Android 原生 APK（Capacitor 7）**：内置 **`libtorrent4j 2.1.0-38`**（C++ 原生 BT 引擎），支持标准 **TCP / uTP / UDP、DHT、LSD、UPnP/NAT-PMP、顺序下载（Sequential Download）**、本地 HTTP Range 串流（支持 RFC 9110 后缀 Range 与 416）以及 **导入 `.torrent` 文件**。
+- **浏览器网页模式**：回退使用 WebTorrent（WebRTC / Web Seed）。
+- **解码兼容**：对于 MKV / HEVC / AC3 等 Android 系统 WebView 不支持的编码格式，可在播放页一键唤起 **VLC / MX Player / MPV** 等外部播放器流畅播放。
