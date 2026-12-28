@@ -33,7 +33,16 @@ interface NativeTorrentPlugin {
   stop(): Promise<void>;
   openExternal(options: { uri: string }): Promise<void>;
   openStreamExternal(options: { url: string; mime?: string }): Promise<void>;
+  openNativePlayer(opts: { url: string; title?: string }): Promise<{ ok: boolean }>;
 }
 
 export const isNativeBt = () => Capacitor.isNativePlatform();
 export const NativeTorrent = registerPlugin<NativeTorrentPlugin>("NativeTorrent");
+
+
+export async function openNativePlayer(url: string, title?: string): Promise<void> {
+  if (!NativeTorrent || typeof NativeTorrent.openNativePlayer !== 'function') {
+    throw new Error('当前环境不支持内置原生播放器');
+  }
+  await NativeTorrent.openNativePlayer({ url, title: title || '磁映原生播放' });
+}

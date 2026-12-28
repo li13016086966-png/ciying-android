@@ -974,4 +974,31 @@ public class NativeTorrentPlugin extends Plugin {
     }
     // === END CIYING_STAGE3_PERSIST ===
 
+
+    @PluginMethod
+    public void openNativePlayer(PluginCall call) {
+        String url = call.getString("url", "");
+        String title = call.getString("title", "磁映原生播放");
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("播放地址为空，请等待缓冲开始");
+            return;
+        }
+        try {
+            android.content.Intent i = new android.content.Intent(getContext(), NativePlayerActivity.class);
+            i.putExtra(NativePlayerActivity.EXTRA_URL, url);
+            i.putExtra(NativePlayerActivity.EXTRA_TITLE, title);
+            if (getActivity() != null) {
+                getActivity().startActivity(i);
+            } else {
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            call.reject("启动内置播放器失败: " + t.getMessage());
+        }
+    }
+
 }
