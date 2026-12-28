@@ -13,6 +13,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import org.libtorrent4j.FileStorage;
 import org.libtorrent4j.Priority;
+import java.lang.reflect.Constructor;
+import org.libtorrent4j.Pair;
 import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
 import org.libtorrent4j.SettingsPack;
@@ -141,7 +143,7 @@ public class NativeTorrentPlugin extends Plugin {
         return sb.toString();
     }
     private static final String DHT_BOOTSTRAP =
-            "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.aelitis.com:6881,dht.libtorrent.org:25401";
+            "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.aelitis.com:6881,dht.libtorrent.org:25401,router.silotis.us:6881,dht.anacrolix.link:42069";
 
     private static final class StreamTarget {
         final File file;
@@ -219,7 +221,7 @@ public class NativeTorrentPlugin extends Plugin {
             sp.setInteger(settings_pack.int_types.out_enc_policy.swigValue(), settings_pack.enc_policy.pe_enabled.swigValue());
             sp.setInteger(settings_pack.int_types.allowed_enc_level.swigValue(), settings_pack.enc_level.pe_both.swigValue());
             SessionManager sm = new SessionManager();
-            sm.start(new SessionParams(sp));
+            sm.start(buildSessionParamsWithDht(sp));
             session = sm;
         }
         return session;
@@ -685,6 +687,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        saveDhtStateIfReady(sm, true);
         generation.incrementAndGet(); stopInternal();
         if (httpServer != null) { try { httpServer.close(); } catch (IOException ignored) {} }
         if (session != null) { try { session.stop(); } catch (Exception ignored) {} }
@@ -692,4 +695,96 @@ public class NativeTorrentPlugin extends Plugin {
         fetchExecutor.shutdownNow();
         super.handleOnDestroy();
     }
+
+    // === CIYING_STAGE1_DHT_STATE ===
+    private long lastDhtSaveAt = 0L;
+    private long lastDhtBoostAt = 0L;
+
+    private File getDhtStateFile() {
+        return new File(getContext().getFilesDir(), "dht.state");
+    }
+
+    private void saveDhtStateIfReady(SessionManager sessionMgr, boolean force) {
+        if (sessionMgr == null) return;
+        try {
+            long now = System.currentTimeMillis();
+            if (!force && (now - lastDhtSaveAt < 45000L)) return;
+            long nodes = 0L;
+            try { nodes = sessionMgr.stats().dhtNodes(); } catch (Throwable ignored) {}
+            if (!force && nodes < 10) return;
+            byte[] state = sessionMgr.saveState();
+            if (state != null && state.length > 0) {
+                File out = getDhtStateFile();
+                File tmp = new File(out.getParentFile(), "dht.state.tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(state);
+                    fos.flush();
+                }
+                if (tmp.renameTo(out) || (out.delete() && tmp.renameTo(out))) {
+                    lastDhtSaveAt = now;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private org.libtorrent4j.SessionParams buildSessionParamsWithDht(org.libtorrent4j.SettingsPack sp) {
+        try {
+            File f = getDhtStateFile();
+            if (f.exists() && f.length() > 32 && f.length() < 4 * 1024 * 1024) {
+                byte[] buf = new byte[(int) f.length()];
+                try (FileInputStream fis = new FileInputStream(f)) {
+                    int off = 0, r;
+                    while (off < buf.length && (r = fis.read(buf, off, buf.length - off)) > 0) off += r;
+                }
+                // 兼容 libtorrent4j 2.x 不同小版本的 bdecode / SessionParams 构造
+                try {
+                    Constructor<org.libtorrent4j.SessionParams> ctor =
+                        org.libtorrent4j.SessionParams.class.getConstructor(byte[].class);
+                    return ctor.newInstance((Object) buf);
+                } catch (Throwable ignored) {}
+                try {
+                    Class<?> entryCls = Class.forName("org.libtorrent4j.Entry");
+                    java.lang.reflect.Method bdec = entryCls.getMethod("bdecode", byte[].class);
+                    Object entry = bdec.invoke(null, (Object) buf);
+                    Constructor<org.libtorrent4j.SessionParams> ctor =
+                        org.libtorrent4j.SessionParams.class.getConstructor(entryCls);
+                    return ctor.newInstance(entry);
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return new org.libtorrent4j.SessionParams(sp);
+    }
+
+    private void boostDhtIfLow(SessionManager sessionMgr, org.libtorrent4j.TorrentHandle th) {
+        if (sessionMgr == null) return;
+        try {
+            long now = System.currentTimeMillis();
+            if (now - lastDhtBoostAt < 12000L) return;
+            long nodes = 0L;
+            try { nodes = sessionMgr.stats().dhtNodes(); } catch (Throwable ignored) {}
+            if (nodes < 8) {
+                lastDhtBoostAt = now;
+                String[][] routers = new String[][]{
+                    {"router.bittorrent.com", "6881"},
+                    {"dht.transmissionbt.com", "6881"},
+                    {"router.utorrent.com", "6881"},
+                    {"dht.aelitis.com", "6881"},
+                    {"dht.libtorrent.org", "25401"},
+                    {"router.silotis.us", "6881"},
+                    {"dht.anacrolix.link", "42069"}
+                };
+                for (String[] rt : routers) {
+                    try {
+                        sessionMgr.addDhtNode(new Pair<>(rt[0], Integer.parseInt(rt[1])));
+                    } catch (Throwable ignored) {}
+                }
+                if (th != null && th.isValid()) {
+                    try { th.forceDhtAnnounce(); } catch (Throwable ignored) {}
+                    try { th.forceReannounce(); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+    // === END CIYING_STAGE1_DHT_STATE ===
+
 }
