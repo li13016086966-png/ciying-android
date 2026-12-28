@@ -534,7 +534,7 @@ public class NativeTorrentPlugin extends Plugin {
         StreamTarget t = currentTarget;
         ret.put("fileIndex", t != null ? t.fileIndex : 0);
         try { ret.put("dhtNodes", session != null ? session.stats().dhtNodes() : 0);
-            try { updateBgService(ret.getLong("downloadSpeed", 0L), ret.getLong("dhtNodes", 0L), ret.getInteger("numPeers", 0)); } catch (Throwable ignored) {} } catch (Exception ignored) { ret.put("dhtNodes", 0); }
+            try { updateBgService(ret.optLong("downloadSpeed", 0L), ret.optLong("dhtNodes", 0L), ret.optInt("numPeers", 0)); } catch (Throwable ignored) {} } catch (Exception ignored) { ret.put("dhtNodes", 0); }
         if (currentInfo != null) {
             ret.put("name", currentInfo.name());
             ret.put("infoHash", currentInfo.infoHash().toHex().toLowerCase(Locale.ROOT));
@@ -639,7 +639,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        saveTorrentMetaSnapshot(handle);
+        saveTorrentMetaSnapshot(currentHandle);
         stopBgService();
         generation.incrementAndGet(); stopInternal(); call.resolve();
     }
@@ -691,7 +691,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        saveTorrentMetaSnapshot(handle);
+        saveTorrentMetaSnapshot(currentHandle);
         stopBgService();
         saveDhtStateIfReady(session, true);
         generation.incrementAndGet(); stopInternal();
@@ -870,7 +870,20 @@ public class NativeTorrentPlugin extends Plugin {
             File metaFile = new File(metaDir, hash + ".torrent");
             if (!metaFile.exists() || metaFile.length() == 0) {
                 try {
-                    byte[] bencode = ti.bencode();
+                    byte[] bencode = null;
+                    try {
+                        Object entry = ti.getClass().getMethod("toEntry").invoke(ti);
+                        if (entry != null) {
+                            Object res = entry.getClass().getMethod("bencode").invoke(entry);
+                            if (res instanceof byte[]) bencode = (byte[]) res;
+                        }
+                    } catch (Throwable ignored) {}
+                    if (bencode == null) {
+                        try {
+                            Object res = ti.getClass().getMethod("bencode").invoke(ti);
+                            if (res instanceof byte[]) bencode = (byte[]) res;
+                        } catch (Throwable ignored) {}
+                    }
                     if (bencode != null && bencode.length > 0) {
                         File tmp = new File(metaDir, hash + ".torrent.tmp");
                         try (FileOutputStream fos = new FileOutputStream(tmp)) {
