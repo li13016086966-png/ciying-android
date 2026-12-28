@@ -42,6 +42,26 @@ import java.util.concurrent.atomic.AtomicInteger;
 @CapacitorPlugin(name = "NativeTorrent")
 public class NativeTorrentPlugin extends Plugin {
     private static final String TAG = "CiyingNativeBT";
+    private static final String[] PUBLIC_TRACKERS = {
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://open.stealth.si:80/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+            "udp://exodus.desync.com:6969/announce",
+            "udp://tracker.openbittorrent.com:6969/announce",
+            "udp://explodie.org:6969/announce",
+            "https://tracker.tamersunion.org:443/announce",
+            "http://tracker.openbittorrent.com:80/announce"
+    };
+    private String enrichMagnet(String raw) {
+        StringBuilder sb = new StringBuilder(raw);
+        String lower = raw.toLowerCase(Locale.ROOT);
+        for (String tr : PUBLIC_TRACKERS) {
+            if (!lower.contains(tr.toLowerCase(Locale.ROOT))) {
+                sb.append("&tr=").append(Uri.encode(tr));
+            }
+        }
+        return sb.toString();
+    }
     private static final String DHT_BOOTSTRAP =
             "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.aelitis.com:6881";
 
@@ -370,11 +390,11 @@ public class NativeTorrentPlugin extends Plugin {
             try {
                 ensureHttpServer();
                 SessionManager sm = ensureSession();
-                byte[] metadata = sm.fetchMagnet(magnet, 60, saveDir);
+                byte[] metadata = sm.fetchMagnet(enrichMagnet(magnet), 120, saveDir);
                 if (myGen != generation.get()) { deleteRecursive(saveDir); return; }
                 if (metadata == null || metadata.length == 0) {
                     currentPhase = "error";
-                    currentError = "60 秒内未获取到种子元数据（可能为死链或当前网络屏蔽了 DHT/UDP 节点）";
+                    currentError = "120 秒内未获取到种子元数据（若 DHT 节点一直为 0 可能是网络屏蔽了 UDP；若 DHT > 0 说明当前无人做种）";
                     return;
                 }
                 TorrentInfo ti = new TorrentInfo(metadata);
@@ -412,6 +432,7 @@ public class NativeTorrentPlugin extends Plugin {
         if (currentStreamUrl != null) ret.put("streamUrl", currentStreamUrl);
         StreamTarget t = currentTarget;
         ret.put("fileIndex", t != null ? t.fileIndex : 0);
+        try { ret.put("dhtNodes", session != null ? session.stats().dhtNodes() : 0); } catch (Exception ignored) { ret.put("dhtNodes", 0); }
         if (currentInfo != null) {
             ret.put("name", currentInfo.name());
             ret.put("infoHash", currentInfo.infoHash().toHex().toLowerCase(Locale.ROOT));

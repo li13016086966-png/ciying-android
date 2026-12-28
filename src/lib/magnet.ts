@@ -1,3 +1,14 @@
+export const PUBLIC_TRACKERS = [
+  "udp://tracker.opentrackr.org:1337/announce",
+  "udp://open.stealth.si:80/announce",
+  "udp://tracker.torrent.eu.org:451/announce",
+  "udp://exodus.desync.com:6969/announce",
+  "udp://tracker.openbittorrent.com:6969/announce",
+  "udp://explodie.org:6969/announce",
+  "https://tracker.tamersunion.org:443/announce",
+  "http://tracker.openbittorrent.com:80/announce",
+];
+
 export const WSS_TRACKERS = [
   "wss://tracker.openwebtorrent.com",
   "wss://tracker.btorrent.xyz",
@@ -90,7 +101,7 @@ export function repairMagnet(input: string): { magnet: string; changes: string[]
     }
   }
   let addedWss = 0;
-  for (const tracker of WSS_TRACKERS) {
+  for (const tracker of [...PUBLIC_TRACKERS, ...WSS_TRACKERS]) {
     if (!trSeen.has(tracker.toLowerCase())) {
       trSeen.add(tracker.toLowerCase());
       out.searchParams.append("tr", tracker);

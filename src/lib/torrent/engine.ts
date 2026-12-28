@@ -393,7 +393,7 @@ async function startNativeSource(gen: number, source: string | Uint8Array, hint:
           phase: "metadata",
           downloadSpeed: st.downloadSpeed ?? 0,
           numPeers: st.numPeers ?? 0,
-          notice: noticeFor("metadata", 0, st.downloadSpeed ?? 0, true) ?? "正在通过原生 BT 引擎 (TCP/UDP/DHT) 寻找节点...",
+          notice: `正在寻找节点…（DHT 节点：${st.dhtNodes ?? 0}）` + (noticeFor("metadata", 0, st.downloadSpeed ?? 0, true) ? " " + noticeFor("metadata", 0, st.downloadSpeed ?? 0, true) : ""),
         });
       }
     } catch {

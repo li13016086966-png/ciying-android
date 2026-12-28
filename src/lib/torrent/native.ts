@@ -18,6 +18,7 @@ export interface NativeStatus {
   downloadSpeed?: number;
   uploadSpeed?: number;
   numPeers?: number;
+  dhtNodes?: number;
   downloaded?: number;
   length?: number;
   progress?: number;
