@@ -46,3 +46,38 @@ export async function openNativePlayer(url: string, title?: string): Promise<voi
   }
   await NativeTorrent.openNativePlayer({ url, title: title || '磁映原生播放' });
 }
+
+
+export interface NetworkSettings {
+  maxConnections: number;
+  downloadLimitBps: number;
+  uploadLimitBps: number;
+}
+
+export async function getNetworkSettings(): Promise<NetworkSettings> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).getNetworkSettings !== 'function') {
+    return { maxConnections: 200, downloadLimitBps: 0, uploadLimitBps: 0 };
+  }
+  return (NativeTorrent as any).getNetworkSettings();
+}
+
+export async function applyNetworkSettings(opts: Partial<NetworkSettings>): Promise<NetworkSettings> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).applyNetworkSettings !== 'function') {
+    throw new Error('当前环境不支持原生限速设置');
+  }
+  return (NativeTorrent as any).applyNetworkSettings(opts);
+}
+
+export async function pauseNativeTask(): Promise<{ paused: boolean }> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).pauseTask !== 'function') {
+    throw new Error('当前环境不支持原生暂停');
+  }
+  return (NativeTorrent as any).pauseTask();
+}
+
+export async function resumeNativeTask(): Promise<{ paused: boolean }> {
+  if (!NativeTorrent || typeof (NativeTorrent as any).resumeTask !== 'function') {
+    throw new Error('当前环境不支持原生继续');
+  }
+  return (NativeTorrent as any).resumeTask();
+}

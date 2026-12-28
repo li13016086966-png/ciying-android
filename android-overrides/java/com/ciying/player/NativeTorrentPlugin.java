@@ -14,6 +14,8 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import org.libtorrent4j.FileStorage;
 import org.libtorrent4j.Priority;
 import java.lang.reflect.Constructor;
+import android.content.Context;
+import android.content.SharedPreferences;
 import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
 import org.libtorrent4j.SettingsPack;
@@ -448,6 +450,8 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void startFromTorrent(PluginCall call) {
+        markTaskStarted();
+        applySavedNetworkSettingsInternal();
         startBgService("正在读取种子并连接节点...");
         final String b64 = call.getString("base64");
         if (b64 == null || b64.trim().isEmpty()) { call.reject("Missing torrent data"); return; }
@@ -476,6 +480,8 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void start(PluginCall call) {
+        markTaskStarted();
+        applySavedNetworkSettingsInternal();
         startBgService("正在连接节点并解析磁力...");
         final String magnet = call.getString("magnet");
         if (magnet == null || magnet.trim().isEmpty()) { call.reject("Missing magnet"); return; }
@@ -534,6 +540,7 @@ public class NativeTorrentPlugin extends Plugin {
         StreamTarget t = currentTarget;
         ret.put("fileIndex", t != null ? t.fileIndex : 0);
         try { ret.put("dhtNodes", session != null ? session.stats().dhtNodes() : 0);
+            try { ret.put("healthHint", computeHealthHint(ret.optLong("downloadSpeed", 0L), ret.optInt("numPeers", 0), ret.optLong("dhtNodes", 0L), ret.optBoolean("ready", false))); } catch (Throwable ignored) {}
             try { updateBgService(ret.optLong("downloadSpeed", 0L), ret.optLong("dhtNodes", 0L), ret.optInt("numPeers", 0)); } catch (Throwable ignored) {} } catch (Exception ignored) { ret.put("dhtNodes", 0); }
         if (currentInfo != null) {
             ret.put("name", currentInfo.name());
@@ -1000,5 +1007,119 @@ public class NativeTorrentPlugin extends Plugin {
             call.reject("启动内置播放器失败: " + t.getMessage());
         }
     }
+
+
+    // === CIYING_STAGE5_SETTINGS_DIAG ===
+    private static final String PREFS_NAME = "ciying_bt_prefs";
+    private long taskStartedAt = 0L;
+
+    private SharedPreferences getBtPrefs() {
+        return getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    private void markTaskStarted() {
+        taskStartedAt = System.currentTimeMillis();
+    }
+
+    private void applySavedNetworkSettingsInternal() {
+        try {
+            SharedPreferences p = getBtPrefs();
+            int maxConn = p.getInt("maxConnections", 200);
+            int dlLimit = p.getInt("downloadLimitBps", 0);
+            int ulLimit = p.getInt("uploadLimitBps", 0);
+            applyLimitsToSession(maxConn, dlLimit, ulLimit);
+        } catch (Throwable ignored) {}
+    }
+
+    private void applyLimitsToSession(int maxConn, int dlLimit, int ulLimit) {
+        SessionManager s = session;
+        if (s == null) return;
+        try {
+            org.libtorrent4j.SettingsPack sp = new org.libtorrent4j.SettingsPack();
+            sp.connectionsLimit(Math.max(20, Math.min(1000, maxConn)));
+            sp.downloadRateLimit(Math.max(0, dlLimit));
+            sp.uploadRateLimit(Math.max(0, ulLimit));
+            s.applySettings(sp);
+        } catch (Throwable ignored) {}
+    }
+
+    private String computeHealthHint(long speedBps, int peers, long dhtNodes, boolean hasMetadata) {
+        long elapsedSec = taskStartedAt > 0L ? (System.currentTimeMillis() - taskStartedAt) / 1000L : 0L;
+        if (speedBps > 0) return "downloading";
+        if (peers > 0 && hasMetadata) return "connected_buffering";
+        if (elapsedSec >= 20 && dhtNodes < 5 && peers == 0) return "udp_blocked";
+        if (elapsedSec >= 45 && !hasMetadata && peers == 0 && dhtNodes >= 10) return "likely_dead_link";
+        if (elapsedSec >= 35 && hasMetadata && peers == 0) return "no_seeds";
+        return "searching";
+    }
+
+    @PluginMethod
+    public void getNetworkSettings(PluginCall call) {
+        SharedPreferences p = getBtPrefs();
+        JSObject ret = new JSObject();
+        ret.put("maxConnections", p.getInt("maxConnections", 200));
+        ret.put("downloadLimitBps", p.getInt("downloadLimitBps", 0));
+        ret.put("uploadLimitBps", p.getInt("uploadLimitBps", 0));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void applyNetworkSettings(PluginCall call) {
+        SharedPreferences p = getBtPrefs();
+        int maxConn = call.getInt("maxConnections", p.getInt("maxConnections", 200));
+        int dlLimit = call.getInt("downloadLimitBps", p.getInt("downloadLimitBps", 0));
+        int ulLimit = call.getInt("uploadLimitBps", p.getInt("uploadLimitBps", 0));
+        maxConn = Math.max(20, Math.min(1000, maxConn));
+        dlLimit = Math.max(0, dlLimit);
+        ulLimit = Math.max(0, ulLimit);
+        p.edit()
+            .putInt("maxConnections", maxConn)
+            .putInt("downloadLimitBps", dlLimit)
+            .putInt("uploadLimitBps", ulLimit)
+            .apply();
+        applyLimitsToSession(maxConn, dlLimit, ulLimit);
+        JSObject ret = new JSObject();
+        ret.put("maxConnections", maxConn);
+        ret.put("downloadLimitBps", dlLimit);
+        ret.put("uploadLimitBps", ulLimit);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pauseTask(PluginCall call) {
+        try {
+            org.libtorrent4j.TorrentHandle th = currentHandle;
+            if (th != null && th.isValid()) {
+                th.pause();
+                saveTorrentMetaSnapshot(th);
+                JSObject ret = new JSObject();
+                ret.put("paused", true);
+                call.resolve(ret);
+                return;
+            }
+            call.reject("当前没有可暂停的任务");
+        } catch (Throwable t) {
+            call.reject("暂停失败: " + t.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void resumeTask(PluginCall call) {
+        try {
+            org.libtorrent4j.TorrentHandle th = currentHandle;
+            if (th != null && th.isValid()) {
+                th.resume();
+                try { th.forceReannounce(); } catch (Throwable ignored) {}
+                JSObject ret = new JSObject();
+                ret.put("paused", false);
+                call.resolve(ret);
+                return;
+            }
+            call.reject("当前没有可继续的任务");
+        } catch (Throwable t) {
+            call.reject("继续失败: " + t.getMessage());
+        }
+    }
+    // === END CIYING_STAGE5_SETTINGS_DIAG ===
 
 }
