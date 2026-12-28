@@ -459,7 +459,7 @@ public class NativeTorrentPlugin extends Plugin {
         }
         final int myGen = generation.incrementAndGet();
         stopInternal(); currentPhase = "metadata"; currentError = null;
-        final File saveDir = new File(getContext().getCacheDir(), "bt_" + System.currentTimeMillis() + "_" + myGen);
+        final File saveDir = new File(getPersistentDownloadRoot(), "bt_" + System.currentTimeMillis() + "_" + myGen);
         saveDir.mkdirs(); currentSaveDir = saveDir;
         fetchExecutor.execute(() -> {
             try {
@@ -533,7 +533,8 @@ public class NativeTorrentPlugin extends Plugin {
         if (currentStreamUrl != null) ret.put("streamUrl", currentStreamUrl);
         StreamTarget t = currentTarget;
         ret.put("fileIndex", t != null ? t.fileIndex : 0);
-        try { ret.put("dhtNodes", session != null ? session.stats().dhtNodes() : 0); } catch (Exception ignored) { ret.put("dhtNodes", 0); }
+        try { ret.put("dhtNodes", session != null ? session.stats().dhtNodes() : 0);
+            try { updateBgService(ret.getLong("downloadSpeed", 0L), ret.getLong("dhtNodes", 0L), ret.getInteger("numPeers", 0)); } catch (Throwable ignored) {} } catch (Exception ignored) { ret.put("dhtNodes", 0); }
         if (currentInfo != null) {
             ret.put("name", currentInfo.name());
             ret.put("infoHash", currentInfo.infoHash().toHex().toLowerCase(Locale.ROOT));
@@ -638,6 +639,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
+        saveTorrentMetaSnapshot(handle);
         stopBgService();
         generation.incrementAndGet(); stopInternal(); call.resolve();
     }
@@ -689,6 +691,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        saveTorrentMetaSnapshot(handle);
         stopBgService();
         saveDhtStateIfReady(session, true);
         generation.incrementAndGet(); stopInternal();
@@ -831,5 +834,131 @@ public class NativeTorrentPlugin extends Plugin {
         } catch (Throwable ignored) {}
     }
     // === END CIYING_STAGE2_FGS ===
+
+
+    // === CIYING_STAGE3_PERSIST ===
+    private File getPersistentDownloadRoot() {
+        File base = null;
+        try { base = getContext().getExternalFilesDir(null); } catch (Throwable ignored) {}
+        if (base == null) base = getContext().getFilesDir();
+        File dir = new File(base, "ciying_downloads");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private File getResumeDir() {
+        File dir = new File(getContext().getFilesDir(), "resume_data");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private void saveTorrentMetaSnapshot(org.libtorrent4j.TorrentHandle th) {
+        if (th == null) return;
+        try {
+            if (!th.isValid()) return;
+            String hash = null;
+            try { hash = th.infoHash().toHex().toLowerCase(Locale.US); } catch (Throwable ignored) {}
+            if (hash == null || hash.isEmpty()) return;
+
+            org.libtorrent4j.TorrentInfo ti = null;
+            try { ti = th.torrentFile(); } catch (Throwable ignored) {}
+            if (ti == null) return;
+
+            // 保存 bencoded .torrent 元数据，下次打开同一磁力直接秒开
+            File metaDir = new File(getContext().getFilesDir(), "metadata_cache");
+            if (!metaDir.exists()) metaDir.mkdirs();
+            File metaFile = new File(metaDir, hash + ".torrent");
+            if (!metaFile.exists() || metaFile.length() == 0) {
+                try {
+                    byte[] bencode = ti.bencode();
+                    if (bencode != null && bencode.length > 0) {
+                        File tmp = new File(metaDir, hash + ".torrent.tmp");
+                        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                            fos.write(bencode);
+                            fos.flush();
+                        }
+                        if (!tmp.renameTo(metaFile)) {
+                            metaFile.delete();
+                            tmp.renameTo(metaFile);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            // 触发 libtorrent4j 异步保存 resume_data（兼容不同小版本方法签名）
+            try {
+                th.getClass().getMethod("saveResumeData").invoke(th);
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    private void cleanupOldTempDirs(long maxAgeMs) {
+        try {
+            File cache = getContext().getCacheDir();
+            if (cache == null || !cache.isDirectory()) return;
+            File[] items = cache.listFiles();
+            if (items == null) return;
+            long now = System.currentTimeMillis();
+            for (File f : items) {
+                if (f != null && f.isDirectory() && f.getName().startsWith("bt_")) {
+                    if (now - f.lastModified() > maxAgeMs) {
+                        deleteDirQuietly(f);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void deleteDirQuietly(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteDirQuietly(c);
+            }
+        }
+        try { f.delete(); } catch (Throwable ignored) {}
+    }
+
+    @PluginMethod
+    public void getStorageStats(PluginCall call) {
+        try {
+            File root = getPersistentDownloadRoot();
+            long used = dirSizeBytes(root);
+            JSObject ret = new JSObject();
+            ret.put("path", root.getAbsolutePath());
+            ret.put("usedBytes", used);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            call.reject("获取存储信息失败: " + t.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void clearDownloads(PluginCall call) {
+        try {
+            File root = getPersistentDownloadRoot();
+            deleteDirQuietly(root);
+            root.mkdirs();
+            cleanupOldTempDirs(0L);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            call.reject("清理缓存失败: " + t.getMessage());
+        }
+    }
+
+    private long dirSizeBytes(File f) {
+        if (f == null || !f.exists()) return 0L;
+        if (f.isFile()) return f.length();
+        long sum = 0L;
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (File c : children) sum += dirSizeBytes(c);
+        }
+        return sum;
+    }
+    // === END CIYING_STAGE3_PERSIST ===
 
 }
