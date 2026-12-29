@@ -456,6 +456,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void startFromTorrent(PluginCall call) {
+        attachFastResumeListenerIfNeeded(session);
         markTaskStarted();
         applySavedNetworkSettingsInternal();
         startBgService("正在读取种子并连接节点...");
@@ -486,6 +487,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void start(PluginCall call) {
+        attachFastResumeListenerIfNeeded(session);
         try { recordTaskEntry(call.getString("magnet", ""), call.getString("title", "")); } catch (Throwable ignored) {}
         markTaskStarted();
         applySavedNetworkSettingsInternal();
@@ -548,6 +550,7 @@ public class NativeTorrentPlugin extends Plugin {
         StreamTarget t = currentTarget;
         ret.put("fileIndex", t != null ? t.fileIndex : 0);
         try { ret.put("dhtNodes", session != null ? session.stats().dhtNodes() : 0);
+            try { maybeTriggerPeriodicFastResume(currentHandle); } catch (Throwable ignored) {}
             try { ret.put("healthHint", computeHealthHint(ret.optLong("downloadSpeed", 0L), ret.optInt("numPeers", 0), ret.optLong("dhtNodes", 0L), ret.optBoolean("ready", false))); } catch (Throwable ignored) {}
             try { updateBgService(ret.optLong("downloadSpeed", 0L), ret.optLong("dhtNodes", 0L), ret.optInt("numPeers", 0)); } catch (Throwable ignored) {} } catch (Exception ignored) { ret.put("dhtNodes", 0); }
         if (currentInfo != null) {
@@ -1395,5 +1398,132 @@ public class NativeTorrentPlugin extends Plugin {
             }
         } catch (Throwable ignored) {}
     }
+
+
+    // === CIYING_FASTRESUME_LOOP ===
+    private volatile boolean resumeListenerAttached = false;
+    private long lastResumeTriggerAt = 0L;
+
+    private java.io.File getFastResumeFile(String hashHex) {
+        String h = (hashHex == null ? "" : hashHex.toLowerCase(java.util.Locale.US).trim());
+        java.io.File dir = getResumeDir();
+        return new java.io.File(dir, h + ".fastresume");
+    }
+
+    private void attachFastResumeListenerIfNeeded(org.libtorrent4j.SessionManager sessionMgr) {
+        if (sessionMgr == null || resumeListenerAttached) return;
+        resumeListenerAttached = true;
+        try {
+            sessionMgr.addListener(new org.libtorrent4j.AlertListener() {
+                @Override
+                public int[] types() {
+                    return new int[]{ org.libtorrent4j.alerts.AlertType.SAVE_RESUME_DATA.swig() };
+                }
+
+                @Override
+                public void alert(org.libtorrent4j.alerts.Alert<?> alert) {
+                    try {
+                        if (!(alert instanceof org.libtorrent4j.alerts.SaveResumeDataAlert)) return;
+                        org.libtorrent4j.alerts.SaveResumeDataAlert srda =
+                            (org.libtorrent4j.alerts.SaveResumeDataAlert) alert;
+                        org.libtorrent4j.TorrentHandle handle = srda.handle();
+                        if (handle == null || !handle.isValid()) return;
+                        String hash = handle.infoHash().toHex().toLowerCase(java.util.Locale.US);
+                        if (hash == null || hash.isEmpty()) return;
+
+                        byte[] buf = serializeResumeParamsSafely(srda.params());
+                        if (buf != null && buf.length > 0) {
+                            writeFastResumeAtomic(hash, buf);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {
+            resumeListenerAttached = false;
+        }
+    }
+
+    private byte[] serializeResumeParamsSafely(org.libtorrent4j.AddTorrentParams params) {
+        if (params == null) return null;
+        try {
+            Object swigParams = params.swig();
+            if (swigParams != null) {
+                Class<?> ltCls = Class.forName("org.libtorrent4j.swig.libtorrent");
+                java.lang.reflect.Method writeBuf = ltCls.getMethod("write_resume_data_buf", swigParams.getClass());
+                Object byteVec = writeBuf.invoke(null, swigParams);
+                if (byteVec != null) {
+                    Class<?> vecCls = Class.forName("org.libtorrent4j.Vectors");
+                    java.lang.reflect.Method toBytes = vecCls.getMethod("byte_vector2bytes", byteVec.getClass());
+                    Object res = toBytes.invoke(null, byteVec);
+                    if (res instanceof byte[]) return (byte[]) res;
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Object res = params.getClass().getMethod("bencode").invoke(params);
+            if (res instanceof byte[]) return (byte[]) res;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private void writeFastResumeAtomic(String hash, byte[] data) {
+        try {
+            java.io.File out = getFastResumeFile(hash);
+            java.io.File tmp = new java.io.File(out.getParentFile(), hash + ".fastresume.tmp");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                fos.write(data);
+                fos.flush();
+            }
+            if (!tmp.renameTo(out)) {
+                out.delete();
+                tmp.renameTo(out);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private byte[] loadFastResumeBytes(String hash) {
+        try {
+            java.io.File f = getFastResumeFile(hash);
+            if (!f.exists() || f.length() == 0 || f.length() > 16 * 1024 * 1024) return null;
+            byte[] buf = new byte[(int) f.length()];
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                int off = 0, r;
+                while (off < buf.length && (r = fis.read(buf, off, buf.length - off)) > 0) off += r;
+            }
+            return buf;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void maybeTriggerPeriodicFastResume(org.libtorrent4j.TorrentHandle th) {
+        if (th == null) return;
+        try {
+            long now = System.currentTimeMillis();
+            if (now - lastResumeTriggerAt < 60000L) return;
+            if (!th.isValid()) return;
+            lastResumeTriggerAt = now;
+            try { th.getClass().getMethod("saveResumeData").invoke(th); } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    @PluginMethod
+    public void getResumeInfo(PluginCall call) {
+        String hash = call.getString("hash", "").toLowerCase(java.util.Locale.US).trim();
+        if (hash.isEmpty()) {
+            org.libtorrent4j.TorrentHandle th = currentHandle;
+            if (th != null && th.isValid()) {
+                try { hash = th.infoHash().toHex().toLowerCase(java.util.Locale.US); } catch (Throwable ignored) {}
+            }
+        }
+        java.io.File f = getFastResumeFile(hash);
+        JSObject ret = new JSObject();
+        ret.put("hash", hash);
+        ret.put("exists", f.exists() && f.length() > 0);
+        ret.put("sizeBytes", f.exists() ? f.length() : 0L);
+        ret.put("updatedAt", f.exists() ? f.lastModified() : 0L);
+        call.resolve(ret);
+    }
+    // === END CIYING_FASTRESUME_LOOP ===
 
 }
