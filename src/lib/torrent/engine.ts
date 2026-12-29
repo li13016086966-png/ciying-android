@@ -1,3 +1,4 @@
+let lastSubtitleBlobUrl: string | null = null;
 import { isNativeBt, NativeTorrent } from "@/lib/torrent/native";
 import { infoHashFromMagnet, nameFromMagnet, WSS_TRACKERS } from "@/lib/magnet";
 import { posterFor } from "@/lib/torrent/catalog";
@@ -512,6 +513,7 @@ export async function loadSubtitle(index: number): Promise<{ url: string; label:
 }
 
 export async function stopPlayback() {
+  if (lastSubtitleBlobUrl) { try { URL.revokeObjectURL(lastSubtitleBlobUrl); } catch {} lastSubtitleBlobUrl = null; }
   slot.gen += 1;
   stopTick();
   if (isNativeBt()) { stopNativePoll(); void NativeTorrent.stop().catch(() => undefined); }

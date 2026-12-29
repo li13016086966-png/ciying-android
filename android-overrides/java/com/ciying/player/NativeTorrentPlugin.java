@@ -228,7 +228,9 @@ public class NativeTorrentPlugin extends Plugin {
             sp.setInteger(settings_pack.int_types.allowed_enc_level.swigValue(), settings_pack.enc_level.pe_both.swigValue());
             SessionManager sm = new SessionManager();
             sm.start(buildSessionParamsWithDht(sp));
-            session = sm;
+            
+        attachFastResumeListenerIfNeeded(session);
+session = sm;
         }
         return session;
     }
@@ -365,7 +367,7 @@ public class NativeTorrentPlugin extends Plugin {
                         toRead = Math.min(toRead, t.pieceLength - offsetInPiece);
                     }
                     int n = raf.read(buf, 0, toRead);
-                    if (n <= 0) { Thread.sleep(150); continue; }
+                    if (n <= 0) { if (!t.file.exists() || t.gen != generation.get()) return; Thread.sleep(150); continue; }
                     out.write(buf, 0, n);
                     pos += n; rem -= n;
                 }
@@ -392,7 +394,7 @@ public class NativeTorrentPlugin extends Plugin {
         final File dir = currentSaveDir; currentSaveDir = null;
         fetchExecutor.execute(() -> {
             if (session != null && th != null) { try { session.remove(th); } catch (Exception ignored) {} }
-            if (dir != null) deleteRecursive(dir);
+            if (dir != null) // 普通 stop 保留下载目录以便断点续传，仅 clearDownloads() 清理
         });
     }
 
@@ -456,8 +458,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void startFromTorrent(PluginCall call) {
-        attachFastResumeListenerIfNeeded(session);
-        markTaskStarted();
+markTaskStarted();
         applySavedNetworkSettingsInternal();
         startBgService("正在读取种子并连接节点...");
         final String b64 = call.getString("base64");
@@ -487,8 +488,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @PluginMethod
     public void start(PluginCall call) {
-        attachFastResumeListenerIfNeeded(session);
-        try { recordTaskEntry(call.getString("magnet", ""), call.getString("title", "")); } catch (Throwable ignored) {}
+try { recordTaskEntry(call.getString("magnet", ""), call.getString("title", "")); } catch (Throwable ignored) {}
         markTaskStarted();
         applySavedNetworkSettingsInternal();
         startBgService("正在连接节点并解析磁力...");
@@ -550,9 +550,7 @@ public class NativeTorrentPlugin extends Plugin {
         StreamTarget t = currentTarget;
         ret.put("fileIndex", t != null ? t.fileIndex : 0);
         try { ret.put("dhtNodes", session != null ? session.stats().dhtNodes() : 0);
-            try { maybeTriggerPeriodicFastResume(currentHandle); } catch (Throwable ignored) {}
-            try { ret.put("healthHint", computeHealthHint(ret.optLong("downloadSpeed", 0L), ret.optInt("numPeers", 0), ret.optLong("dhtNodes", 0L), ret.optBoolean("ready", false))); } catch (Throwable ignored) {}
-            try { updateBgService(ret.optLong("downloadSpeed", 0L), ret.optLong("dhtNodes", 0L), ret.optInt("numPeers", 0)); } catch (Throwable ignored) {} } catch (Exception ignored) { ret.put("dhtNodes", 0); }
+            try { maybeTriggerPeriodicFastResume(currentHandle); } catch (Throwable ignored) {} } catch (Exception ignored) { ret.put("dhtNodes", 0); }
         if (currentInfo != null) {
             ret.put("name", currentInfo.name());
             ret.put("infoHash", currentInfo.infoHash().toHex().toLowerCase(Locale.ROOT));
@@ -593,6 +591,8 @@ public class NativeTorrentPlugin extends Plugin {
             ret.put("downloadSpeed", 0); ret.put("uploadSpeed", 0); ret.put("numPeers", 0);
             ret.put("downloaded", 0); ret.put("length", t != null ? t.length : 0); ret.put("progress", 0);
         }
+        try { ret.put("healthHint", computeHealthHint(ret.optLong("downloadSpeed", 0L), ret.optInt("numPeers", 0), ret.optLong("dhtNodes", 0L), ret.optBoolean("ready", false))); } catch (Throwable ignored) {}
+        try { updateBgService(ret.optLong("downloadSpeed", 0L), ret.optLong("dhtNodes", 0L), ret.optInt("numPeers", 0)); } catch (Throwable ignored) {}
         call.resolve(ret);
     }
 
