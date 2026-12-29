@@ -497,6 +497,7 @@ markTaskStarted();
 
     @PluginMethod
     public void start(PluginCall call) {
+        try { final String _mag = call.getString("magnet", ""); if (_mag != null && _mag.startsWith("magnet:")) fetchExecutor.execute(() -> tryFetchPublicTorrentMeta(_mag)); } catch (Throwable ignored) {}
 try { recordTaskEntry(call.getString("magnet", ""), call.getString("title", "")); } catch (Throwable ignored) {}
         markTaskStarted();
         applySavedNetworkSettingsInternal();
@@ -1544,5 +1545,77 @@ try { recordTaskEntry(call.getString("magnet", ""), call.getString("title", ""))
         call.resolve(ret);
     }
     // === END CIYING_FASTRESUME_LOOP ===
+
+
+    // === CIYING_ITORRENTS_FALLBACK ===
+    private java.io.File tryFetchPublicTorrentMeta(String magnet) {
+        try {
+            String hash = extractInfoHashHex(magnet);
+            if (hash == null || !hash.matches("[a-fA-F0-9]{40}")) return null;
+            String lower = hash.toLowerCase(java.util.Locale.US);
+            String upper = hash.toUpperCase(java.util.Locale.US);
+
+            java.io.File metaDir = new java.io.File(getContext().getFilesDir(), "metadata_cache");
+            if (!metaDir.exists()) metaDir.mkdirs();
+            java.io.File cached = new java.io.File(metaDir, lower + ".torrent");
+            if (cached.exists() && cached.length() > 32) return cached;
+
+            java.net.URL url = new java.net.URL("https://itorrents.org/torrent/" + upper + ".torrent");
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(6000);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) CiyingPlayer");
+            conn.setInstanceFollowRedirects(true);
+            int code = conn.getResponseCode();
+            if (code != 200) { conn.disconnect(); return null; }
+
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            try (java.io.InputStream is = conn.getInputStream()) {
+                byte[] buf = new byte[16384];
+                int n;
+                int total = 0;
+                while ((n = is.read(buf)) > 0) {
+                    total += n;
+                    if (total > 5 * 1024 * 1024) { conn.disconnect(); return null; }
+                    bos.write(buf, 0, n);
+                }
+            }
+            conn.disconnect();
+
+            byte[] data = bos.toByteArray();
+            // bencoded .torrent 字典必须以 'd' 开头
+            if (data.length < 32 || data[0] != 'd') return null;
+
+            java.io.File tmp = new java.io.File(metaDir, lower + ".torrent.tmp");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                fos.write(data);
+                fos.flush();
+            }
+            if (!tmp.renameTo(cached)) {
+                cached.delete();
+                tmp.renameTo(cached);
+            }
+            return cached.exists() ? cached : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @PluginMethod
+    public void prefetchTorrentMeta(PluginCall call) {
+        String magnet = call.getString("magnet", "");
+        if (magnet == null || magnet.trim().isEmpty()) {
+            call.reject("缺少 magnet 参数");
+            return;
+        }
+        fetchExecutor.execute(() -> {
+            java.io.File f = tryFetchPublicTorrentMeta(magnet);
+            JSObject ret = new JSObject();
+            ret.put("found", f != null && f.exists());
+            ret.put("sizeBytes", f != null ? f.length() : 0L);
+            call.resolve(ret);
+        });
+    }
+    // === END CIYING_ITORRENTS_FALLBACK ===
 
 }
