@@ -358,8 +358,12 @@ session = sm;
             try (RandomAccessFile raf = new RandomAccessFile(t.file, "r")) {
                 byte[] buf = new byte[65536];
                 long pos = start, rem = contentLen;
+                int zeroReads = 0;
                 while (rem > 0 && t.gen == generation.get() && currentTarget == t) {
-                    if (!waitForPieceReady(t, pos)) break;
+                    if (!waitForPieceReady(t, pos)) {
+                        // 再给一次机会，避免短暂抖动直接截断 HTTP 响应导致播放器卡死
+                        if (!waitForPieceReady(t, pos)) break;
+                    }
                     raf.seek(pos);
                     int toRead = (int) Math.min(buf.length, rem);
                     if (t.pieceLength > 0) {
@@ -367,11 +371,16 @@ session = sm;
                         toRead = Math.min(toRead, t.pieceLength - offsetInPiece);
                     }
                     int n = raf.read(buf, 0, toRead);
-                    if (n <= 0) { if (!t.file.exists() || t.gen != generation.get()) return; Thread.sleep(150); continue; }
+                    if (n <= 0) {
+                        if (!t.file.exists() || t.gen != generation.get() || ++zeroReads > 40) break;
+                        Thread.sleep(150);
+                        continue;
+                    }
+                    zeroReads = 0;
                     out.write(buf, 0, n);
+                    out.flush(); // 关键：每 64KB 立即推送，防止播放器等缓冲卡死或 0:00/0:00
                     pos += n; rem -= n;
                 }
-                out.flush();
             }
         } catch (Exception ignored) {
         } finally {
