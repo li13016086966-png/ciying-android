@@ -394,7 +394,7 @@ session = sm;
         final File dir = currentSaveDir; currentSaveDir = null;
         fetchExecutor.execute(() -> {
             if (session != null && th != null) { try { session.remove(th); } catch (Exception ignored) {} }
-            if (dir != null) /* 普通 stop 保留下载目录 */
+            // 普通 stop 保留下载目录，仅 clearDownloads() 清理
         });
     }
 
