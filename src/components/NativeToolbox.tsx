@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   isNativeBt,
+  openNativePlayer,
   listNativeTasks,
   pauseNativeTaskByHash,
   resumeNativeTaskByHash,
@@ -194,6 +195,29 @@ export function NativeToolbox() {
             </div>
 
             {tab === 'tasks' && (
+              <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+                <button
+                  type="button"
+                  style={{ ...btnStyle(true), fontSize: 12 }}
+                  onClick={async () => {
+                    const v = document.querySelector('video') as HTMLVideoElement | null;
+                    const src = v?.currentSrc || v?.getAttribute('src') || '';
+                    if (!src || !src.startsWith('http://127.0.0.1')) {
+                      toast('请先打开磁力并等待缓冲出视频流');
+                      return;
+                    }
+                    try {
+                      await openNativePlayer(src, document.title || '磁映原生播放');
+                    } catch (e: any) {
+                      toast(e?.message || '启动内置播放器失败');
+                    }
+                  }}
+                >
+                  内置 ExoPlayer 硬解当前视频
+                </button>
+              </div>
+            )}
+            {tab === 'tasks' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {tasks.length === 0 && (
                   <div style={{ fontSize: 12, color: '#a1a1aa', textAlign: 'center', padding: '18px 0' }}>
@@ -243,6 +267,18 @@ export function NativeToolbox() {
                           }}
                         >
                           继续
+                        </button>
+                      )}
+                      {t.magnet && (
+                        <button
+                          type="button"
+                          style={chipStyle(true)}
+                          onClick={() => {
+                            setOpen(false);
+                            window.location.href = t.magnet;
+                          }}
+                        >
+                          打开
                         </button>
                       )}
                       {t.magnet && (
