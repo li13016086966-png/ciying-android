@@ -1052,6 +1052,16 @@ try { recordTaskEntry(call.getString("magnet", ""), call.getString("title", ""))
             sp.connectionsLimit(Math.max(20, Math.min(1000, maxConn)));
             sp.downloadRateLimit(Math.max(0, dlLimit));
             sp.uploadRateLimit(Math.max(0, ulLimit));
+            // === CIYING_SPEED_BOOST: 面向高延迟 4G/5G 的激进请求队列与淘汰策略 ===
+            try { sp.setInteger(org.libtorrent4j.swig.settings_pack.int_types.connection_speed.swigValue(), 120); } catch (Throwable ignored) {}
+            try { sp.setInteger(org.libtorrent4j.swig.settings_pack.int_types.max_out_request_queue.swigValue(), 1500); } catch (Throwable ignored) {}
+            try { sp.setInteger(org.libtorrent4j.swig.settings_pack.int_types.request_queue_time.swigValue(), 5); } catch (Throwable ignored) {}
+            try { sp.setInteger(org.libtorrent4j.swig.settings_pack.int_types.peer_connect_timeout.swigValue(), 7); } catch (Throwable ignored) {}
+            try { sp.setInteger(org.libtorrent4j.swig.settings_pack.int_types.handshake_timeout.swigValue(), 7); } catch (Throwable ignored) {}
+            try { sp.setInteger(org.libtorrent4j.swig.settings_pack.int_types.mixed_mode_algorithm.swigValue(), 0); } catch (Throwable ignored) {}
+            try { sp.setBoolean(org.libtorrent4j.swig.settings_pack.bool_types.announce_to_all_trackers.swigValue(), true); } catch (Throwable ignored) {}
+            try { sp.setBoolean(org.libtorrent4j.swig.settings_pack.bool_types.announce_to_all_tiers.swigValue(), true); } catch (Throwable ignored) {}
+            // === END CIYING_SPEED_BOOST ===
             s.applySettings(sp);
         } catch (Throwable ignored) {}
     }
