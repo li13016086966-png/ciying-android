@@ -98,6 +98,24 @@ export function NativeToolbox() {
 
   return (
     <>
+      <div
+        style={{
+          position: 'fixed',
+          top: 'max(env(safe-area-inset-top, 0px), 34px)',
+          right: 12,
+          zIndex: 9985,
+          pointerEvents: 'none',
+          userSelect: 'none',
+          fontSize: 10,
+          letterSpacing: '0.02em',
+          color: 'rgba(255,255,255,0.42)',
+          textShadow: '0 1px 4px rgba(0,0,0,0.65)',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        by我永远喜欢乌拉拉和他的猫娘gemini
+      </div>
+
       <button
         type="button"
         onClick={() => setOpen(true)}
