@@ -433,7 +433,8 @@ public class NativeTorrentPlugin extends Plugin {
             sm.download(ti, saveDir);
             if (myGen != generation.get()) {
                 try { TorrentHandle stale = sm.find(ti.infoHash()); if (stale != null && stale.isValid()) sm.remove(stale); } catch (Exception ignored) {}
-                deleteRecursive(saveDir);
+                // 普通 stop 保留下载目录以便断点续传/重开；需清空空间请走 clearDownloads()
+                // deleteRecursive(saveDir);
                 return;
             }
             TorrentHandle th = null;
@@ -514,7 +515,8 @@ public class NativeTorrentPlugin extends Plugin {
                 sm.download(ti, saveDir);
                 if (myGen != generation.get()) {
                     try { TorrentHandle stale = sm.find(ti.infoHash()); if (stale != null && stale.isValid()) sm.remove(stale); } catch (Exception ignored) {}
-                    deleteRecursive(saveDir);
+                    // 普通 stop 保留下载目录以便断点续传/重开；需清空空间请走 clearDownloads()
+                    // deleteRecursive(saveDir);
                     return;
                 }
                 TorrentHandle th = null;
@@ -704,6 +706,7 @@ public class NativeTorrentPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        closeHttpServer();
         saveTorrentMetaSnapshot(currentHandle);
         stopBgService();
         saveDhtStateIfReady(session, true);
@@ -1381,5 +1384,16 @@ public class NativeTorrentPlugin extends Plugin {
         }
     }
     // === END CIYING_STAGE7_BIGTORRENT ===
+
+
+    // === CIYING_CLOSE_HTTP_SERVER ===
+    private synchronized void closeHttpServer() {
+        try {
+            if (httpServer != null) {
+                try { httpServer.close(); } catch (Throwable ignored) {}
+                httpServer = null;
+            }
+        } catch (Throwable ignored) {}
+    }
 
 }

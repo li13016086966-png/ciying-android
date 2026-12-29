@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
-    <cache-path name="my_cache_images" path="." />
+    <!-- 仅暴露应用专属目录，避免向外部暴露整个存储根目录 -->
+    <external-files-path name="ciying_downloads" path="ciying_downloads/" />
+    <files-path name="ciying_internal" path="." />
+    <cache-path name="ciying_cache" path="." />
 </paths>
